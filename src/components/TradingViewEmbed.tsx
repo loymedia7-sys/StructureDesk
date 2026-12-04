@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import type { MarketSymbol, Timeframe } from '../ict/types';
+import { ThemeToggleButton, useTheme } from '../context/ThemeContext';
 
 interface TradingViewEmbedProps {
   symbol: MarketSymbol;
@@ -64,6 +65,7 @@ export const TradingViewEmbed: React.FC<TradingViewEmbedProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const loadedKeyRef = useRef<string | null>(null);
 
+  const { theme } = useTheme();
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
 
@@ -71,12 +73,12 @@ export const TradingViewEmbed: React.FC<TradingViewEmbedProps> = ({
   const tvSymbol = mapToTradingViewSymbol(symbol);
   const tvInterval = mapToTradingViewInterval(timeframe);
 
-  // Mount/re-mount TradingView widget ONLY when symbol or timeframe changes (never on fullscreen toggle)
+  // Mount/re-mount TradingView widget ONLY when symbol, timeframe, or theme changes (never on fullscreen toggle)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const widgetKey = `${tvSymbol}:${tvInterval}`;
+    const widgetKey = `${tvSymbol}:${tvInterval}:${theme}`;
     if (loadedKeyRef.current === widgetKey && container.childElementCount > 0) {
       return;
     }
@@ -98,11 +100,11 @@ export const TradingViewEmbed: React.FC<TradingViewEmbedProps> = ({
       symbol: tvSymbol,
       interval: tvInterval,
       timezone: 'Etc/UTC',
-      theme: 'dark',
+      theme,
       style: '1',
       locale: 'en',
-      backgroundColor: 'rgba(11, 17, 32, 1)',
-      gridColor: 'rgba(30, 41, 59, 0.45)',
+      backgroundColor: theme === 'light' ? 'rgba(255, 255, 255, 1)' : 'rgba(11, 17, 32, 1)',
+      gridColor: theme === 'light' ? 'rgba(203, 213, 225, 0.6)' : 'rgba(30, 41, 59, 0.45)',
       hide_top_toolbar: false,
       hide_legend: false,
       allow_symbol_change: false,
@@ -117,7 +119,7 @@ export const TradingViewEmbed: React.FC<TradingViewEmbedProps> = ({
       loadedKeyRef.current = null;
       container.innerHTML = '';
     };
-  }, [tvSymbol, tvInterval]);
+  }, [tvSymbol, tvInterval, theme]);
 
   // Synchronize Browser Fullscreen API and ESC key
   useEffect(() => {
@@ -227,19 +229,22 @@ export const TradingViewEmbed: React.FC<TradingViewEmbedProps> = ({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-          title={isFullscreen ? 'Exit fullscreen (ESC)' : 'Fullscreen chart'}
-          className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 hover:border-emerald-500/50 hover:bg-slate-800 hover:text-emerald-400 transition-colors shrink-0"
-        >
-          {isFullscreen ? (
-            <Minimize2 className="h-3.5 w-3.5" />
-          ) : (
-            <Maximize2 className="h-3.5 w-3.5" />
-          )}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ThemeToggleButton compact />
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            title={isFullscreen ? 'Exit fullscreen (ESC)' : 'Fullscreen chart'}
+            className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 hover:border-emerald-500/50 hover:bg-slate-800 hover:text-emerald-400 transition-colors shrink-0"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Responsive Widget Surface */}

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { ThemeToggleButton } from '../context/ThemeContext';
 
 export type WorkspaceTab = 'desk' | 'feed' | 'backtest' | 'risk';
 
@@ -29,7 +30,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#desk"
@@ -39,7 +40,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           }}
           className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
         >
-          <img src="/logo.png" alt="StructureDesk Logo" className="h-7 w-auto object-contain" />
+          <span className="sd-logo-chip inline-flex items-center">
+            <img src="/logo.png" alt="StructureDesk Logo" className="h-7 w-auto object-contain" />
+          </span>
           <span>StructureDesk</span>
         </a>
 
@@ -70,8 +73,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Actions + User Profile */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Actions + Theme Toggle + User Profile */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <ThemeToggleButton />
+
           <button
             type="button"
             onClick={onAnalyzeSetup}

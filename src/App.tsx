@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { logEvent } from './lib/tracking';
 import RequireAdmin from './components/RequireAdmin';
 import RequireAuth from './components/RequireAuth';
@@ -864,33 +865,35 @@ function RootRoute() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <div className="min-h-screen bg-[#050807] text-slate-100 flex flex-col">
-          <Navbar />
-          <VisitTracker />
-          <div className="flex-1">
-            <Routes>
-              <Route path="/" element={<RootRoute />} />
-              <Route path="/home" element={<Home />} />
-              <Route path="/signal" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
-              <Route path="/analyze" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
-              <Route path="/about" element={<About />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/admin/login" element={<AdminLogin />} />
-              <Route
-                path="/admin"
-                element={
-                  <RequireAdmin>
-                    <Admin />
-                  </RequireAdmin>
-                }
-              />
-              <Route path="*" element={<RootRoute />} />
-            </Routes>
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <div className="min-h-screen bg-[#050807] text-slate-100 flex flex-col transition-colors">
+            <Navbar />
+            <VisitTracker />
+            <div className="flex-1">
+              <Routes>
+                <Route path="/" element={<RootRoute />} />
+                <Route path="/home" element={<Home />} />
+                <Route path="/signal" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
+                <Route path="/analyze" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
+                <Route path="/about" element={<About />} />
+                <Route path="/login" element={<Login />} />
+                <Route path="/admin/login" element={<AdminLogin />} />
+                <Route
+                  path="/admin"
+                  element={
+                    <RequireAdmin>
+                      <Admin />
+                    </RequireAdmin>
+                  }
+                />
+                <Route path="*" element={<RootRoute />} />
+              </Routes>
+            </div>
           </div>
-        </div>
-      </BrowserRouter>
-    </AuthProvider>
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

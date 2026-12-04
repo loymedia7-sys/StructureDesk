@@ -1,6 +1,7 @@
 import React from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { ThemeToggleButton } from "../context/ThemeContext";
 
 export const Navbar: React.FC = () => {
   const { user, loading } = useAuth();
@@ -11,16 +12,18 @@ export const Navbar: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B1120]/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-6 px-4 sm:px-6">
+      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
         <Link
           to="/"
           className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
         >
-          <img src="/logo.png" alt="StructureDesk Logo" className="h-7 w-auto object-contain" />
+          <span className="sd-logo-chip inline-flex items-center">
+            <img src="/logo.png" alt="StructureDesk Logo" className="h-7 w-auto object-contain" />
+          </span>
           <span>StructureDesk</span>
         </Link>
 
-        <nav aria-label="Main navigation" className="flex items-center gap-6 overflow-x-auto">
+        <nav aria-label="Main navigation" className="flex items-center gap-4 overflow-x-auto">
           <Link
             to="/about"
             className="text-sm font-medium text-slate-300 hover:text-sky-400 transition-colors whitespace-nowrap"
@@ -29,7 +32,8 @@ export const Navbar: React.FC = () => {
           </Link>
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <ThemeToggleButton />
           {loading ? (
             <div className="h-8 w-20 animate-pulse rounded bg-slate-800" />
           ) : (

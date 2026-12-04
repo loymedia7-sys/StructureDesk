@@ -71,6 +71,7 @@ import type {
 import { DrawingToolbar } from './chart/DrawingToolbar';
 import { DrawingOverlaySVG } from './chart/DrawingOverlaySVG';
 import { DrawingPropertiesPanel } from './chart/DrawingPropertiesPanel';
+import { ThemeToggleButton, useTheme, type ThemeMode } from '../context/ThemeContext';
 
 export interface OverlayVisibility {
   fvg: boolean;
@@ -189,6 +190,61 @@ function createPrimarySeries(
   });
 }
 
+function getChartThemeOptions(theme: ThemeMode) {
+  if (theme === 'light') {
+    return {
+      layout: {
+        attributionLogo: false,
+        background: { type: ColorType.Solid, color: '#FFFFFF' },
+        textColor: '#334155',
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: 'rgba(203, 213, 225, 0.65)' },
+        horzLines: { color: 'rgba(203, 213, 225, 0.65)' },
+      },
+      crosshair: {
+        vertLine: { color: 'rgba(71, 85, 105, 0.45)', labelBackgroundColor: '#334155' },
+        horzLine: { color: 'rgba(71, 85, 105, 0.45)', labelBackgroundColor: '#334155' },
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(203, 213, 225, 0.95)',
+      },
+      timeScale: {
+        borderColor: 'rgba(203, 213, 225, 0.95)',
+        timeVisible: true,
+        secondsVisible: false,
+      },
+    };
+  }
+  return {
+    layout: {
+      attributionLogo: false,
+      background: { type: ColorType.Solid, color: '#0B1120' },
+      textColor: '#94A3B8',
+      fontFamily: 'JetBrains Mono, monospace',
+      fontSize: 11,
+    },
+    grid: {
+      vertLines: { color: 'rgba(30, 41, 59, 0.45)' },
+      horzLines: { color: 'rgba(30, 41, 59, 0.45)' },
+    },
+    crosshair: {
+      vertLine: { color: 'rgba(148, 163, 184, 0.4)', labelBackgroundColor: '#1E293B' },
+      horzLine: { color: 'rgba(148, 163, 184, 0.4)', labelBackgroundColor: '#1E293B' },
+    },
+    rightPriceScale: {
+      borderColor: 'rgba(30, 41, 59, 0.8)',
+    },
+    timeScale: {
+      borderColor: 'rgba(30, 41, 59, 0.8)',
+      timeVisible: true,
+      secondsVisible: false,
+    },
+  };
+}
+
 function toSeriesDatum(c: Candle, chartType: ChartSeriesType) {
   if (chartType === 'line' || chartType === 'area') {
     return {
@@ -245,6 +301,10 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const lastSyncedDrawingsRef = useRef<ChartDrawing[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const drawingsLoadedForKeyRef = useRef<string | null>(null);
+
+  const { theme } = useTheme();
+  const themeRef = useRef<ThemeMode>(theme);
+  themeRef.current = theme;
 
   const [hoverCandle, setHoverCandle] = useState<Candle | null>(null);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
@@ -332,6 +392,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const currentAnalysis = analysisRef.current;
     const currentSetup = setupRef.current;
     const currentOverlays = overlaysRef.current;
+    const isLight = themeRef.current === 'light';
 
     const timeScale = chart.timeScale();
     const rightEdgeX = Math.max(0, width - 72);
@@ -355,10 +416,10 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       if (y1 !== null && y2 !== null) {
         const topY = Math.min(y1, y2);
         const boxH = Math.max(2, Math.abs(y2 - y1));
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+        ctx.fillStyle = isLight ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.08)';
         ctx.fillRect(0, topY, rightEdgeX, boxH);
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.78)';
-        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = isLight ? '#B45309' : 'rgba(245, 158, 11, 0.78)';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
         ctx.fillText('OTE 62-79%', 10, topY + 11);
       }
     }
@@ -377,21 +438,23 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         const boxH = Math.max(3, Math.abs(yBot - yTop));
 
         const isBull = fvg.type === 'bullish';
-        const alpha = fvg.mitigated ? 0.07 : 0.2;
+        const alpha = fvg.mitigated ? 0.08 : 0.2;
         ctx.fillStyle = isBull
           ? `rgba(16, 185, 129, ${alpha})`
           : `rgba(239, 68, 68, ${alpha})`;
         ctx.fillRect(x1, topY, x2 - x1, boxH);
 
         ctx.strokeStyle = isBull
-          ? 'rgba(16, 185, 129, 0.45)'
-          : 'rgba(239, 68, 68, 0.45)';
+          ? 'rgba(16, 185, 129, 0.55)'
+          : 'rgba(239, 68, 68, 0.55)';
         ctx.lineWidth = 1;
         ctx.strokeRect(x1, topY, x2 - x1, boxH);
 
         if (!fvg.mitigated) {
-          ctx.fillStyle = isBull ? '#6EE7B7' : '#FCA5A5';
-          ctx.font = '500 10px "JetBrains Mono", monospace';
+          ctx.fillStyle = isBull
+            ? isLight ? '#047857' : '#6EE7B7'
+            : isLight ? '#B91C1C' : '#FCA5A5';
+          ctx.font = '600 10px "JetBrains Mono", monospace';
           ctx.fillText('FVG', x1 + 4, topY + 11);
         }
       }
@@ -411,19 +474,21 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
         const isBull = ob.type === 'bullish';
         ctx.fillStyle = isBull
-          ? 'rgba(56, 189, 248, 0.12)'
-          : 'rgba(249, 115, 22, 0.12)';
+          ? 'rgba(56, 189, 248, 0.14)'
+          : 'rgba(249, 115, 22, 0.14)';
         ctx.fillRect(x1, topY, x2 - x1, boxH);
 
         ctx.strokeStyle = isBull
-          ? 'rgba(56, 189, 248, 0.5)'
-          : 'rgba(249, 115, 22, 0.5)';
+          ? 'rgba(14, 165, 233, 0.6)'
+          : 'rgba(249, 115, 22, 0.6)';
         ctx.setLineDash([3, 3]);
         ctx.strokeRect(x1, topY, x2 - x1, boxH);
         ctx.setLineDash([]);
 
-        ctx.fillStyle = isBull ? '#7DD3FC' : '#FDBA74';
-        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = isBull
+          ? isLight ? '#0369A1' : '#7DD3FC'
+          : isLight ? '#C2410C' : '#FDBA74';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
         ctx.fillText(`${isBull ? 'Bull' : 'Bear'} OB`, x1 + 4, topY + 11);
       }
     }
@@ -520,28 +585,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const chart = createChart(container, {
       width: initialWidth,
       height: initialHeight,
-      layout: {
-        background: { type: ColorType.Solid, color: '#0B1120' },
-        textColor: '#94A3B8',
-        fontFamily: 'JetBrains Mono, monospace',
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: 'rgba(30, 41, 59, 0.45)' },
-        horzLines: { color: 'rgba(30, 41, 59, 0.45)' },
-      },
-      crosshair: {
-        vertLine: { color: 'rgba(148, 163, 184, 0.4)', labelBackgroundColor: '#1E293B' },
-        horzLine: { color: 'rgba(148, 163, 184, 0.4)', labelBackgroundColor: '#1E293B' },
-      },
-      rightPriceScale: {
-        borderColor: 'rgba(30, 41, 59, 0.8)',
-      },
-      timeScale: {
-        borderColor: 'rgba(30, 41, 59, 0.8)',
-        timeVisible: true,
-        secondsVisible: false,
-      },
+      ...getChartThemeOptions(themeRef.current),
     });
 
     const series = createPrimarySeries(chart, chartTypeRef.current, spec.decimals);
@@ -655,6 +699,18 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     }
     scheduleOverlayRedraw();
   }, [chartType, spec.decimals, scheduleOverlayRedraw]);
+
+  // 1c. Dynamically apply Dark / Light theme options to Lightweight Charts without recreating chart
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      chart.applyOptions(getChartThemeOptions(theme));
+      scheduleOverlayRedraw();
+    } catch {
+      // ignore if chart disposed
+    }
+  }, [theme, scheduleOverlayRedraw]);
 
   // 2. Sync price precision when symbol changes
   useEffect(() => {
@@ -1447,6 +1503,9 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             </div>
           )}
 
+          {/* Theme Toggle (accessible in both normal & fullscreen modes) */}
+          <ThemeToggleButton compact />
+
           {/* Reset Zoom */}
           <button
             type="button"
@@ -1520,6 +1579,22 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             ref={canvasRef}
             className="pointer-events-none absolute inset-0 z-10"
           />
+          {/* StructureDesk Brand Logo Badge (replaces default TradingView TV attribution icon) */}
+          <div
+            aria-hidden="true"
+            data-testid="chart-brand-logo"
+            className={`pointer-events-none select-none absolute bottom-8 left-3 z-10 flex items-center gap-1.5 rounded-md border px-2 py-1 backdrop-blur-xs transition-colors ${
+              theme === 'light'
+                ? 'border-slate-700/60 bg-slate-900/90 shadow-sm'
+                : 'border-slate-800/70 bg-[#0B1120]/75'
+            }`}
+          >
+            <img
+              src="/logo.png"
+              alt="StructureDesk"
+              className="h-4 w-auto object-contain opacity-90"
+            />
+          </div>
           <DrawingOverlaySVG
             projector={projector}
             renderTick={svgRenderTick}
