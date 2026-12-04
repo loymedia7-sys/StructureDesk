@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { logEvent } from './lib/tracking';
 import RequireAdmin from './components/RequireAdmin';
@@ -736,6 +736,7 @@ function WorkspaceView() {
               {chartMode === 'smc' ? (
                 <SMCCandleChart
                   symbol={symbol}
+                  timeframe={timeframe}
                   candles={ltfCandles}
                   formingCandle={formingCandle}
                   liveQuote={liveQuote}
@@ -744,6 +745,9 @@ function WorkspaceView() {
                   analysis={ltfAnalysis}
                   setup={setup}
                   overlays={overlays}
+                  onToggleOverlay={(key) =>
+                    setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
                 />
               ) : (
                 <TradingViewEmbed symbol={symbol} timeframe={timeframe} />
@@ -823,6 +827,32 @@ function WorkspaceView() {
   );
 }
 
+function RootRoute() {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div
+        className="flex h-screen items-center justify-center bg-[#050807] text-slate-300"
+        data-testid="auth-loading"
+      >
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500/30 border-t-emerald-400" />
+          <div className="font-mono text-xs text-slate-400">
+            Restoring your StructureDesk session...
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (user) {
+    return <Navigate to="/signal" replace />;
+  }
+
+  return <Home />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -832,7 +862,7 @@ export default function App() {
           <VisitTracker />
           <div className="flex-1">
             <Routes>
-              <Route path="/" element={<Home />} />
+              <Route path="/" element={<RootRoute />} />
               <Route path="/home" element={<Home />} />
               <Route path="/signal" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
               <Route path="/analyze" element={<RequireAuth><WorkspaceView /></RequireAuth>} />
@@ -847,7 +877,7 @@ export default function App() {
                   </RequireAdmin>
                 }
               />
-              <Route path="*" element={<Home />} />
+              <Route path="*" element={<RootRoute />} />
             </Routes>
           </div>
         </div>
