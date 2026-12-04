@@ -206,9 +206,14 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             onChange={(e) => setTimeframe(e.target.value as Timeframe)}
             className="w-full rounded border border-slate-700 bg-[#0B1120] px-2.5 py-1.5 text-xs text-slate-100"
           >
+            <option value="1m">1m</option>
             <option value="5m">5m</option>
             <option value="15m">15m</option>
+            <option value="30m">30m</option>
             <option value="1H">1H</option>
+            <option value="2H">2H</option>
+            <option value="4H">4H</option>
+            <option value="1D">1D</option>
           </select>
         </div>
 

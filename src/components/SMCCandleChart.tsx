@@ -1,27 +1,76 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AreaSeries,
+  BarSeries,
   CandlestickSeries,
   ColorType,
   createChart,
+  LineSeries,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
+  type SeriesType,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Layers,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
+  PanelRightOpen,
+  Redo2,
+  RotateCcw,
+  Save,
+  Settings2,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import { getSymbolContractSpec } from '../ict/risk';
+import { timeframeSeconds } from '../ict/candles';
 import {
   classifyCandleUpdate,
   computeCanvasDimensions,
   getDatasetIdentityKey,
   shiftVisibleLogicalRange,
 } from '../ict/chartState';
-import type {
-  Candle,
-  ICTEngineAnalysis,
-  MarketSymbol,
-  StructuredSetupPayload,
-  Timeframe,
+import {
+  ALL_TIMEFRAMES,
+  type Candle,
+  type ICTEngineAnalysis,
+  type MarketSymbol,
+  type StructuredSetupPayload,
+  type Timeframe,
 } from '../ict/types';
+import {
+  createHistoryState,
+  duplicateDrawing,
+  projectTimeToXWithExtrapolation,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+  unprojectXToTimeWithExtrapolation,
+} from '../drawing/geometry';
+import {
+  loadChartDrawings,
+  loadDefaultDrawingStyle,
+  saveDefaultDrawingStyle,
+  syncChartDrawings,
+} from '../drawing/storage';
+import { isCursorTool, TOOL_BY_ID } from '../drawing/tools';
+import type {
+  ActiveToolId,
+  ChartDrawing,
+  ChartSeriesType,
+  CoordinateProjector,
+  DrawingHistoryState,
+  DrawingStyle,
+} from '../drawing/types';
+import { DrawingToolbar } from './chart/DrawingToolbar';
+import { DrawingOverlaySVG } from './chart/DrawingOverlaySVG';
+import { DrawingPropertiesPanel } from './chart/DrawingPropertiesPanel';
 
 export interface OverlayVisibility {
   fvg: boolean;
@@ -34,11 +83,18 @@ export interface OverlayVisibility {
 interface SMCCandleChartProps {
   symbol: MarketSymbol;
   timeframe?: Timeframe;
+  onSelectSymbol?: (symbol: MarketSymbol) => void;
+  onSelectTimeframe?: (tf: Timeframe) => void;
+  userId?: string | null;
+  accountBalance?: number;
+  riskPercent?: number;
   candles: Candle[];
   formingCandle?: Candle | null;
   liveQuote?: { bid: number; ask: number } | null;
   isLiveStream?: boolean;
   lastTickTime?: number | null;
+  feedWarning?: string | null;
+  feedProvider?: string;
   analysis: ICTEngineAnalysis;
   setup: StructuredSetupPayload | null;
   overlays: OverlayVisibility;
@@ -54,6 +110,8 @@ interface WebkitElement extends HTMLElement {
   webkitRequestFullscreen?: () => Promise<void> | void;
 }
 
+const SYMBOLS: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
+
 const OVERLAY_TOGGLE_ITEMS: ReadonlyArray<{
   key: keyof OverlayVisibility;
   label: string;
@@ -65,14 +123,103 @@ const OVERLAY_TOGGLE_ITEMS: ReadonlyArray<{
   { key: 'dealingRange', label: 'OTE' },
 ];
 
+const CHART_SERIES_TYPES: ReadonlyArray<{ id: ChartSeriesType; label: string }> = [
+  { id: 'candlestick', label: 'Candles' },
+  { id: 'hollow', label: 'Hollow' },
+  { id: 'bar', label: 'Bars' },
+  { id: 'line', label: 'Line' },
+  { id: 'area', label: 'Area' },
+];
+
+function createPrimarySeries(
+  chart: IChartApi,
+  chartType: ChartSeriesType,
+  decimals: number
+): ISeriesApi<SeriesType> {
+  const priceFormat = {
+    type: 'price' as const,
+    precision: decimals,
+    minMove: Math.pow(10, -decimals),
+  };
+
+  if (chartType === 'hollow') {
+    return chart.addSeries(CandlestickSeries, {
+      upColor: 'rgba(16, 185, 129, 0.05)',
+      downColor: '#EF4444',
+      borderVisible: true,
+      borderUpColor: '#10B981',
+      borderDownColor: '#EF4444',
+      wickUpColor: '#10B981',
+      wickDownColor: '#EF4444',
+      priceFormat,
+    });
+  }
+  if (chartType === 'bar') {
+    return chart.addSeries(BarSeries, {
+      upColor: '#10B981',
+      downColor: '#EF4444',
+      thinBars: false,
+      priceFormat,
+    });
+  }
+  if (chartType === 'line') {
+    return chart.addSeries(LineSeries, {
+      color: '#38BDF8',
+      lineWidth: 2,
+      priceFormat,
+    });
+  }
+  if (chartType === 'area') {
+    return chart.addSeries(AreaSeries, {
+      lineColor: '#10B981',
+      topColor: 'rgba(16, 185, 129, 0.32)',
+      bottomColor: 'rgba(16, 185, 129, 0.02)',
+      lineWidth: 2,
+      priceFormat,
+    });
+  }
+
+  return chart.addSeries(CandlestickSeries, {
+    upColor: '#10B981',
+    downColor: '#EF4444',
+    borderVisible: false,
+    wickUpColor: '#10B981',
+    wickDownColor: '#EF4444',
+    priceFormat,
+  });
+}
+
+function toSeriesDatum(c: Candle, chartType: ChartSeriesType) {
+  if (chartType === 'line' || chartType === 'area') {
+    return {
+      time: c.time as UTCTimestamp,
+      value: c.close,
+    };
+  }
+  return {
+    time: c.time as UTCTimestamp,
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  };
+}
+
 export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   symbol,
-  timeframe,
+  timeframe = '5m',
+  onSelectSymbol,
+  onSelectTimeframe,
+  userId = null,
+  accountBalance = 10000,
+  riskPercent = 1.0,
   candles,
   formingCandle = null,
   liveQuote = null,
   isLiveStream = false,
   lastTickTime = null,
+  feedWarning = null,
+  feedProvider,
   analysis,
   setup,
   overlays,
@@ -82,7 +229,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const seriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
 
   // Refs holding latest state so chart callbacks and ResizeObserver never force chart recreation
   const candlesRef = useRef<Candle[]>(candles);
@@ -90,17 +237,46 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const analysisRef = useRef<ICTEngineAnalysis>(analysis);
   const setupRef = useRef<StructuredSetupPayload | null>(setup);
   const overlaysRef = useRef<OverlayVisibility>(overlays);
+  const chartTypeRef = useRef<ChartSeriesType>('candlestick');
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
   const prevCandlesRef = useRef<Candle[]>([]);
   const prevDatasetKeyRef = useRef<string | null>(null);
   const rafIdRef = useRef<number>(0);
+  const lastSyncedDrawingsRef = useRef<ChartDrawing[]>([]);
+  const saveTimerRef = useRef<number | null>(null);
+  const drawingsLoadedForKeyRef = useRef<string | null>(null);
 
   const [hoverCandle, setHoverCandle] = useState<Candle | null>(null);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
+  const [chartType, setChartType] = useState<ChartSeriesType>('candlestick');
+  const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({
+    width: 800,
+    height: 480,
+  });
+  const [svgRenderTick, setSvgRenderTick] = useState(0);
+  const [utcNow, setUtcNow] = useState(() => new Date().toISOString().slice(11, 19));
 
+  // TradingView-style drawing state
+  const [activeTool, setActiveTool] = useState<ActiveToolId>('crosshair');
+  const [magnetEnabled, setMagnetEnabled] = useState(false);
+  const [allLocked, setAllLocked] = useState(false);
+  const [allHidden, setAllHidden] = useState(false);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<'settings' | 'tree'>('tree');
+  const [indicatorsOpen, setIndicatorsOpen] = useState(false);
+  const [defaultStyle, setDefaultStyle] = useState<DrawingStyle>(() =>
+    loadDefaultDrawingStyle()
+  );
+  const [history, setHistory] = useState<DrawingHistoryState>(() => createHistoryState([]));
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+
+  const drawings = history.present;
   const isFullscreen = isNativeFullscreen || isFallbackFullscreen;
   const spec = getSymbolContractSpec(symbol);
+  const intervalSec = timeframeSeconds(timeframe);
   const latest = formingCandle ?? candles[candles.length - 1];
 
   // Keep refs synchronized with latest props
@@ -109,6 +285,16 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   analysisRef.current = analysis;
   setupRef.current = setup;
   overlaysRef.current = overlays;
+  chartTypeRef.current = chartType;
+
+  // Live UTC clock in fullscreen bottom status bar
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const id = window.setInterval(() => {
+      setUtcNow(new Date().toISOString().slice(11, 19));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isFullscreen]);
 
   const drawOverlay = useCallback(() => {
     const chart = chartRef.current;
@@ -124,6 +310,11 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       dpr
     );
     if (width <= 0 || height <= 0) return;
+
+    setSurfaceSize((prev) =>
+      prev.width === width && prev.height === height ? prev : { width, height }
+    );
+    setSvgRenderTick((t) => (t + 1) % 1000000);
 
     if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
       canvas.width = backingWidth;
@@ -323,8 +514,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
     let disposed = false;
 
-    const initialWidth = Math.max(300, Math.floor(container.clientWidth));
-    const initialHeight = Math.max(320, Math.floor(container.clientHeight) || 460);
+    const initialWidth = Math.max(260, Math.floor(container.clientWidth));
+    const initialHeight = Math.max(320, Math.floor(container.clientHeight) || 480);
 
     const chart = createChart(container, {
       width: initialWidth,
@@ -353,19 +544,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       },
     });
 
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor: '#10B981',
-      downColor: '#EF4444',
-      borderVisible: false,
-      wickUpColor: '#10B981',
-      wickDownColor: '#EF4444',
-      priceFormat: {
-        type: 'price',
-        precision: spec.decimals,
-        minMove: Math.pow(10, -spec.decimals),
-      },
-    });
-
+    const series = createPrimarySeries(chart, chartTypeRef.current, spec.decimals);
     chartRef.current = chart;
     seriesRef.current = series;
 
@@ -441,6 +620,42 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     };
   }, [resizeChartToContainer, scheduleOverlayRedraw]);
 
+  // 1b. Swap chart series cleanly when user changes Chart Type (Candles / Hollow / Bars / Line / Area)
+  useEffect(() => {
+    const chart = chartRef.current;
+    const oldSeries = seriesRef.current;
+    if (!chart || !oldSeries) return;
+
+    const savedRange = chart.timeScale().getVisibleLogicalRange();
+    try {
+      chart.removeSeries(oldSeries);
+    } catch {
+      // ignore
+    }
+
+    const nextSeries = createPrimarySeries(chart, chartType, spec.decimals);
+    seriesRef.current = nextSeries;
+
+    const src = candlesRef.current;
+    const formatted = src.map((c) => toSeriesDatum(c, chartType));
+    const forming = formingCandleRef.current;
+    if (forming && (src.length === 0 || forming.time > src[src.length - 1].time)) {
+      formatted.push(toSeriesDatum(forming, chartType));
+    }
+
+    try {
+      nextSeries.setData(formatted as never);
+      if (savedRange) {
+        chart.timeScale().setVisibleLogicalRange(savedRange);
+      } else {
+        chart.timeScale().fitContent();
+      }
+    } catch {
+      // ignore
+    }
+    scheduleOverlayRedraw();
+  }, [chartType, spec.decimals, scheduleOverlayRedraw]);
+
   // 2. Sync price precision when symbol changes
   useEffect(() => {
     const series = seriesRef.current;
@@ -478,69 +693,45 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       nextCandles: candles,
     });
 
+    const currentType = chartTypeRef.current;
     const formatWithForming = (source: Candle[]) => {
-      const formatted = source.map((c) => ({
-        time: c.time as UTCTimestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }));
+      const formatted = source.map((c) => toSeriesDatum(c, currentType));
       const forming = formingCandleRef.current;
       if (
         forming &&
         (source.length === 0 || forming.time > source[source.length - 1].time)
       ) {
-        formatted.push({
-          time: forming.time as UTCTimestamp,
-          open: forming.open,
-          high: forming.high,
-          low: forming.low,
-          close: forming.close,
-        });
+        formatted.push(toSeriesDatum(forming, currentType));
       }
       return formatted;
     };
 
     try {
       if (diff.mode === 'reset') {
-        series.setData(formatWithForming(candles));
+        series.setData(formatWithForming(candles) as never);
         chart.timeScale().fitContent();
       } else if (diff.mode === 'append' || diff.mode === 'update-last') {
         for (const bar of diff.candlesToUpdate) {
-          series.update({
-            time: bar.time as UTCTimestamp,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-          });
+          series.update(toSeriesDatum(bar, currentType) as never);
         }
         const forming = formingCandleRef.current;
         if (
           forming &&
           (candles.length === 0 || forming.time > candles[candles.length - 1].time)
         ) {
-          series.update({
-            time: forming.time as UTCTimestamp,
-            open: forming.open,
-            high: forming.high,
-            low: forming.low,
-            close: forming.close,
-          });
+          series.update(toSeriesDatum(forming, currentType) as never);
         }
       } else if (diff.mode === 'shifted-window') {
         const savedRange = chart.timeScale().getVisibleLogicalRange();
-        series.setData(formatWithForming(candles));
+        series.setData(formatWithForming(candles) as never);
         const anchoredRange = shiftVisibleLogicalRange(savedRange, diff.shiftCount);
         if (anchoredRange) {
           chart.timeScale().setVisibleLogicalRange(anchoredRange);
         }
       }
     } catch {
-      // Fallback safely if incremental update receives out-of-order data
       const savedRange = chart.timeScale().getVisibleLogicalRange();
-      series.setData(formatWithForming(candles));
+      series.setData(formatWithForming(candles) as never);
       if (savedRange) {
         chart.timeScale().setVisibleLogicalRange(savedRange);
       } else {
@@ -561,13 +752,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const lastClosed = currentCandles[currentCandles.length - 1];
     if (lastClosed && formingCandle.time < lastClosed.time) return;
     try {
-      series.update({
-        time: formingCandle.time as UTCTimestamp,
-        open: formingCandle.open,
-        high: formingCandle.high,
-        low: formingCandle.low,
-        close: formingCandle.close,
-      });
+      series.update(toSeriesDatum(formingCandle, chartTypeRef.current) as never);
       scheduleOverlayRedraw();
     } catch {
       // Ignore if chart is re-initializing
@@ -579,7 +764,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const series = seriesRef.current;
     if (!series) return;
 
-    const priceLines: ReturnType<typeof series.createPriceLine>[] = [];
+    const priceLines: IPriceLine[] = [];
     if (setup) {
       priceLines.push(
         series.createPriceLine({
@@ -631,14 +816,229 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         // Ignore if chart already disposed
       }
     };
-  }, [setup, overlays.dealingRange, analysis.dealingRange]);
+  }, [setup, overlays.dealingRange, analysis.dealingRange, chartType]);
 
-  // 6. Redraw SMC overlays whenever analysis, setup, overlay visibility, or fullscreen state changes
+  // 6. Redraw SMC overlays & drawing overlay whenever dependencies or panel/fullscreen layout change
   useEffect(() => {
     scheduleOverlayRedraw();
-  }, [analysis, setup, overlays, isFullscreen, scheduleOverlayRedraw]);
+  }, [analysis, setup, overlays, isFullscreen, panelOpen, scheduleOverlayRedraw]);
 
-  // 7. Browser Fullscreen API synchronization, ESC key support, and mobile body scroll lock
+  // 7. Load persisted drawings when (userId, symbol, timeframe) changes
+  useEffect(() => {
+    let cancelled = false;
+    const scopeKey = `${userId || 'local'}:${symbol}:${timeframe}`;
+    drawingsLoadedForKeyRef.current = null;
+    setSelectedDrawingId(null);
+    setStorageNotice(null);
+
+    loadChartDrawings({ uid: userId, symbol, timeframe }).then((res) => {
+      if (cancelled) return;
+      lastSyncedDrawingsRef.current = res.drawings;
+      drawingsLoadedForKeyRef.current = scopeKey;
+      setHistory(createHistoryState(res.drawings));
+      setSaveState('idle');
+      if (res.error) setStorageNotice(res.error);
+      scheduleOverlayRedraw();
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, symbol, timeframe, scheduleOverlayRedraw]);
+
+  // 8. Debounced auto-save to Firestore (users/{uid}/chartDrawings/{drawingId}) + localStorage fallback
+  const persistDrawingsNow = useCallback(
+    async (items: ChartDrawing[]) => {
+      const scopeKey = `${userId || 'local'}:${symbol}:${timeframe}`;
+      if (drawingsLoadedForKeyRef.current !== scopeKey) return;
+
+      setSaveState('saving');
+      const result = await syncChartDrawings({
+        uid: userId,
+        symbol,
+        timeframe,
+        previousSynced: lastSyncedDrawingsRef.current,
+        current: items,
+      });
+
+      if (result.syncedToCloud || !userId) {
+        lastSyncedDrawingsRef.current = items;
+        setSaveState('saved');
+        setStorageNotice(null);
+      } else {
+        setSaveState('error');
+        if (result.error) setStorageNotice(result.error);
+      }
+    },
+    [userId, symbol, timeframe]
+  );
+
+  useEffect(() => {
+    const scopeKey = `${userId || 'local'}:${symbol}:${timeframe}`;
+    if (drawingsLoadedForKeyRef.current !== scopeKey) return;
+
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistDrawingsNow(drawings);
+    }, 650);
+
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [drawings, userId, symbol, timeframe, persistDrawingsNow]);
+
+  // 9. Drawing state mutation helpers with full Undo/Redo support
+  const commitDrawings = useCallback((next: ChartDrawing[]) => {
+    setHistory((prev) => pushHistory(prev, next));
+  }, []);
+
+  const handleCreateDrawing = useCallback(
+    (drawing: ChartDrawing) => {
+      setHistory((prev) => pushHistory(prev, [...prev.present, drawing]));
+    },
+    []
+  );
+
+  // During active pointer drag, update present in place for smooth 60fps without flooding undo history
+  const handleUpdateDrawingLive = useCallback((updated: ChartDrawing) => {
+    setHistory((prev) => ({
+      ...prev,
+      present: prev.present.map((d) => (d.id === updated.id ? updated : d)),
+    }));
+  }, []);
+
+  // On pointer up, push a clean undo snapshot
+  const handleCommitDrawingLive = useCallback((updated: ChartDrawing) => {
+    setHistory((prev) =>
+      pushHistory(
+        prev,
+        prev.present.map((d) => (d.id === updated.id ? updated : d))
+      )
+    );
+  }, []);
+
+  const handleUpdateDrawingById = useCallback(
+    (id: string, updater: (d: ChartDrawing) => ChartDrawing) => {
+      setHistory((prev) =>
+        pushHistory(
+          prev,
+          prev.present.map((d) => (d.id === id ? updater(d) : d))
+        )
+      );
+    },
+    []
+  );
+
+  const handleDeleteDrawing = useCallback((id: string) => {
+    setHistory((prev) =>
+      pushHistory(
+        prev,
+        prev.present.filter((d) => d.id !== id)
+      )
+    );
+    setSelectedDrawingId((cur) => (cur === id ? null : cur));
+  }, []);
+
+  const handleDuplicateDrawing = useCallback(
+    (id: string) => {
+      const target = drawings.find((d) => d.id === id);
+      if (!target) return;
+      const offsetPrice =
+        latest ? Math.max(latest.high - latest.low, Math.abs(latest.close) * 0.001) : 1;
+      const copy = duplicateDrawing(target, intervalSec * 3, offsetPrice);
+      commitDrawings([...drawings, copy]);
+      setSelectedDrawingId(copy.id);
+    },
+    [drawings, latest, intervalSec, commitDrawings]
+  );
+
+  const handleDeleteAllDrawings = useCallback(() => {
+    if (drawings.length === 0) return;
+    commitDrawings([]);
+    setSelectedDrawingId(null);
+  }, [drawings.length, commitDrawings]);
+
+  const handleUndo = useCallback(() => {
+    setHistory((prev) => undoHistory(prev));
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistory((prev) => redoHistory(prev));
+  }, []);
+
+  const handleSaveDefaultStyle = useCallback((style: DrawingStyle) => {
+    setDefaultStyle(style);
+    saveDefaultDrawingStyle(style);
+  }, []);
+
+  // 10. Keyboard shortcuts: Undo, Redo, Delete, Duplicate, Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        if (!isCursorTool(activeTool)) {
+          setActiveTool('crosshair');
+          return;
+        }
+        if (selectedDrawingId) {
+          setSelectedDrawingId(null);
+          return;
+        }
+        if (isFallbackFullscreen) {
+          setIsFallbackFullscreen(false);
+        }
+        return;
+      }
+
+      if (isEditingInput) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'd' && selectedDrawingId) {
+        e.preventDefault();
+        handleDuplicateDrawing(selectedDrawingId);
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
+        const sel = drawings.find((d) => d.id === selectedDrawingId);
+        if (sel && !allLocked && !sel.locked) {
+          e.preventDefault();
+          handleDeleteDrawing(selectedDrawingId);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeTool,
+    selectedDrawingId,
+    isFallbackFullscreen,
+    drawings,
+    allLocked,
+    handleUndo,
+    handleRedo,
+    handleDuplicateDrawing,
+    handleDeleteDrawing,
+  ]);
+
+  // 11. Browser Fullscreen API synchronization & body scroll lock
   useEffect(() => {
     const doc = document as WebkitDocument;
     const handleFullscreenChange = () => {
@@ -648,29 +1048,20 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       if (!active) {
         setIsFallbackFullscreen(false);
       }
-      // Resize chart on next frames after browser settles fullscreen geometry
       requestAnimationFrame(() => {
         resizeChartToContainer();
         requestAnimationFrame(resizeChartToContainer);
       });
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFallbackFullscreen) {
-        setIsFallbackFullscreen(false);
-      }
-    };
-
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-    window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isFallbackFullscreen, resizeChartToContainer]);
+  }, [resizeChartToContainer]);
 
   useEffect(() => {
     if (!isFallbackFullscreen) return;
@@ -735,13 +1126,57 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     }
   };
 
+  // Build CoordinateProjector backed by Lightweight Charts APIs + offscreen extrapolation
+  const projector: CoordinateProjector = useMemo(() => {
+    const allBars = formingCandle ? [...candles, formingCandle] : candles;
+
+    const rawTimeToX = (t: number): number | null => {
+      const chart = chartRef.current;
+      if (!chart) return null;
+      const coord = chart.timeScale().timeToCoordinate(t as UTCTimestamp);
+      return coord === null ? null : Number(coord);
+    };
+
+    const rawXToTime = (x: number): number | null => {
+      const chart = chartRef.current;
+      if (!chart) return null;
+      const t = chart.timeScale().coordinateToTime(x);
+      return typeof t === 'number' ? t : null;
+    };
+
+    return {
+      width: surfaceSize.width,
+      height: surfaceSize.height,
+      timeToX: (time: number) =>
+        projectTimeToXWithExtrapolation(time, allBars, intervalSec, rawTimeToX),
+      xToTime: (x: number) =>
+        unprojectXToTimeWithExtrapolation(x, allBars, intervalSec, rawXToTime, rawTimeToX),
+      priceToY: (price: number) => {
+        const series = seriesRef.current;
+        if (!series) return null;
+        const y = series.priceToCoordinate(price);
+        return y === null ? null : Number(y);
+      },
+      yToPrice: (y: number) => {
+        const series = seriesRef.current;
+        if (!series) return null;
+        const p = series.coordinateToPrice(y);
+        return p === null ? null : Number(p);
+      },
+    };
+  }, [candles, formingCandle, intervalSec, surfaceSize.width, surfaceSize.height]);
+
   const activeBar = hoverCandle ?? latest;
+  const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
+  const activeToolDef = TOOL_BY_ID[activeTool];
 
   return (
     <div
       ref={wrapperRef}
       data-testid="smc-chart-wrapper"
       data-fullscreen={isFullscreen ? 'true' : 'false'}
+      data-active-tool={activeTool}
+      data-drawing-count={drawings.length}
       className={
         isFallbackFullscreen
           ? 'fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#0B1120]'
@@ -750,15 +1185,78 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           : 'relative flex flex-col overflow-hidden rounded-md border border-slate-800 bg-[#0B1120]'
       }
     >
-      {/* OHLC Readout & Fullscreen Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-slate-800/80 bg-[#0F172A]/90 px-3 py-1.5 font-mono text-[11px] tabular-nums text-slate-300 shrink-0">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="font-semibold text-slate-100">
-            {symbol}
-            {timeframe ? <span className="ml-1.5 text-sky-400">{timeframe}</span> : null}
-          </span>
+      {/* TOP BAR: Symbol, Fullscreen Timeframe Selector, Chart Type, Indicators, Undo/Redo, Save, Fullscreen */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-slate-800/90 bg-[#0F172A]/95 px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-slate-300 shrink-0">
+        {/* Left: Symbol + Timeframe Selector + OHLC */}
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          {isFullscreen && onSelectSymbol ? (
+            <select
+              aria-label="Select symbol in fullscreen"
+              value={symbol}
+              onChange={(e) => onSelectSymbol(e.target.value as MarketSymbol)}
+              className="rounded border border-slate-700 bg-[#0B1120] px-2 py-0.5 text-xs font-semibold text-slate-100 focus:border-sky-400 focus:outline-none"
+            >
+              {SYMBOLS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="font-semibold text-slate-100 whitespace-nowrap">
+              {symbol}
+              {!isFullscreen && (
+                <span className="ml-1.5 text-sky-400">{timeframe}</span>
+              )}
+            </span>
+          )}
+
+          {/* Fullscreen 10-Timeframe Selector (1m..1M) */}
+          {isFullscreen && onSelectTimeframe && (
+            <div
+              role="group"
+              aria-label="Fullscreen timeframe selector"
+              data-testid="fullscreen-timeframe-selector"
+              className="flex items-center gap-0.5 rounded border border-slate-800 bg-[#0B1120] p-0.5 overflow-x-auto max-w-full"
+            >
+              {ALL_TIMEFRAMES.map((tf) => {
+                const active = timeframe === tf;
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onSelectTimeframe(tf)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                    }`}
+                  >
+                    {tf}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Chart Type Selector (always accessible in fullscreen; compact in normal mode) */}
+          <select
+            aria-label="Select chart type"
+            value={chartType}
+            onChange={(e) => setChartType(e.target.value as ChartSeriesType)}
+            className="rounded border border-slate-700/80 bg-[#0B1120] px-1.5 py-0.5 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+          >
+            {CHART_SERIES_TYPES.map((ct) => (
+              <option key={ct.id} value={ct.id}>
+                {ct.label}
+              </option>
+            ))}
+          </select>
+
+          {/* Compact OHLC readout */}
           {activeBar && (
-            <>
+            <div className="hidden xl:flex items-center gap-2 text-[11px]">
               <span>
                 O <span className="text-slate-200">{activeBar.open.toFixed(spec.decimals)}</span>
               </span>
@@ -780,67 +1278,193 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                   {activeBar.close.toFixed(spec.decimals)}
                 </span>
               </span>
-              <span className="hidden sm:inline text-slate-400">
-                UTC {new Date(activeBar.time * 1000).toISOString().slice(11, 16)}
-              </span>
-            </>
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 ml-auto">
-          {isFullscreen && onToggleOverlay && (
-            <div className="flex flex-wrap items-center gap-1 pr-1 border-r border-slate-800">
-              {OVERLAY_TOGGLE_ITEMS.map(({ key, label }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => onToggleOverlay(key)}
-                  aria-pressed={overlays[key]}
-                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                    overlays[key]
-                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                      : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+        {/* Right: Indicators, Undo/Redo, Save, Object Tree/Settings, Reset Zoom, Fullscreen */}
+        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+          {/* Selected drawing quick actions */}
+          {selectedDrawing && (
+            <div className="flex items-center gap-1 rounded border border-sky-500/30 bg-sky-950/30 px-1.5 py-0.5">
+              <span className="hidden sm:inline max-w-[90px] truncate text-[10px] text-sky-300">
+                {selectedDrawing.name}
+              </span>
+              <button
+                type="button"
+                aria-label="Open selected drawing settings"
+                title="Drawing settings"
+                onClick={() => {
+                  setPanelTab('settings');
+                  setPanelOpen(true);
+                }}
+                className="rounded p-0.5 text-slate-300 hover:bg-slate-800 hover:text-sky-300"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Duplicate selected drawing"
+                title="Duplicate (Ctrl+D)"
+                onClick={() => handleDuplicateDrawing(selectedDrawing.id)}
+                className="rounded p-0.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Delete selected drawing"
+                title="Delete (Del)"
+                onClick={() => handleDeleteDrawing(selectedDrawing.id)}
+                className="rounded p-0.5 text-rose-400 hover:bg-rose-950/60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 
-          {isLiveStream && (
-            <div className="flex items-center gap-2 text-[11px]">
-              {liveQuote && (
-                <span className="hidden md:inline text-slate-400">
-                  Bid {liveQuote.bid.toFixed(spec.decimals)} · Ask {liveQuote.ask.toFixed(spec.decimals)}
-                </span>
+          {/* SMC Indicators dropdown in fullscreen */}
+          {isFullscreen && onToggleOverlay && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIndicatorsOpen((prev) => !prev)}
+                aria-expanded={indicatorsOpen}
+                aria-label="Toggle SMC indicators"
+                className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/50 hover:text-sky-300"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Indicators</span>
+              </button>
+              {indicatorsOpen && (
+                <div className="absolute right-0 top-full mt-1 z-50 w-44 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    SMC Overlays
+                  </div>
+                  {OVERLAY_TOGGLE_ITEMS.map(({ key, label }) => (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer py-0.5"
+                    >
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={overlays[key]}
+                        onChange={() => onToggleOverlay(key)}
+                        className="rounded border-slate-700 bg-[#0B1120] text-sky-400"
+                      />
+                    </label>
+                  ))}
+                </div>
               )}
+            </div>
+          )}
+
+          {/* Undo / Redo */}
+          <div className="flex items-center gap-0.5 border-l border-slate-800 pl-1.5">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={history.past.length === 0}
+              aria-label="Undo"
+              title="Undo (Ctrl+Z)"
+              className="rounded border border-slate-700/80 bg-slate-900/90 p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={history.future.length === 0}
+              aria-label="Redo"
+              title="Redo (Ctrl+Y)"
+              className="rounded border border-slate-700/80 bg-slate-900/90 p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Save Drawings */}
+          <button
+            type="button"
+            onClick={() => void persistDrawingsNow(drawings)}
+            aria-label="Save drawings"
+            title={
+              saveState === 'saved'
+                ? 'Drawings saved'
+                : saveState === 'error'
+                ? storageNotice || 'Saved locally'
+                : 'Save drawings now'
+            }
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+              saveState === 'saved'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : saveState === 'error'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-300 hover:border-sky-500/50 hover:text-white'
+            }`}
+          >
+            {saveState === 'saved' ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden md:inline">
+              {saveState === 'saving'
+                ? 'Saving...'
+                : saveState === 'saved'
+                ? 'Saved'
+                : 'Save'}
+            </span>
+          </button>
+
+          {/* Toggle Right Drawing Panel (Object Tree / Settings) */}
+          <button
+            type="button"
+            onClick={() => setPanelOpen((prev) => !prev)}
+            aria-pressed={panelOpen}
+            aria-label={panelOpen ? 'Hide object tree and settings' : 'Show object tree and settings'}
+            title="Object Tree & Drawing Settings"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition-colors ${
+              panelOpen
+                ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-300 hover:border-slate-600 hover:text-white'
+            }`}
+          >
+            {panelOpen ? (
+              <PanelRightClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelRightOpen className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">{drawings.length}</span>
+          </button>
+
+          {/* Live Indicator */}
+          {isLiveStream && (
+            <div className="hidden sm:flex items-center gap-1.5 px-1 text-[11px]">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-emerald-400 font-semibold">LIVE</span>
-              {lastTickTime && (
-                <span className="hidden lg:inline text-slate-400">
-                  {new Date(lastTickTime).toISOString().slice(11, 19)} UTC
-                </span>
-              )}
             </div>
           )}
 
+          {/* Reset Zoom */}
           <button
             type="button"
             onClick={handleResetZoom}
             aria-label="Reset chart zoom"
             title="Reset zoom"
-            className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white transition-colors"
+            className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white transition-colors"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
 
+          {/* Fullscreen Toggle */}
           <button
             type="button"
             onClick={handleToggleFullscreen}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
             title={isFullscreen ? 'Exit fullscreen (ESC)' : 'Fullscreen chart'}
-            className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 hover:border-emerald-500/50 hover:bg-slate-800 hover:text-emerald-400 transition-colors"
+            className="inline-flex items-center justify-center rounded border border-slate-700/80 bg-slate-900/90 p-1 text-slate-300 hover:border-emerald-500/50 hover:bg-slate-800 hover:text-emerald-400 transition-colors"
           >
             {isFullscreen ? (
               <Minimize2 className="h-3.5 w-3.5" />
@@ -851,19 +1475,147 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         </div>
       </div>
 
+      {/* Warning banner inside fullscreen if provider doesn't support live timeframe or fallback occurred */}
+      {isFullscreen && (feedWarning || storageNotice) && (
+        <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-950/35 px-3 py-1 text-[11px] text-amber-200 shrink-0">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span className="truncate">{feedWarning || storageNotice}</span>
+        </div>
+      )}
+
+      {/* MAIN CHART WORKSPACE ROW: Left Drawing Toolbar + Center Chart & Overlays + Right Panel */}
       <div
         className={
           isFullscreen
-            ? 'relative flex-1 min-h-0 w-full'
-            : 'relative h-[460px] w-full'
+            ? 'relative flex flex-1 min-h-0 w-full overflow-hidden'
+            : 'relative flex h-[480px] w-full overflow-hidden'
         }
-        data-testid="smc-chart-surface"
       >
-        <div ref={containerRef} className="h-full w-full" />
-        <canvas
-          ref={canvasRef}
-          className="pointer-events-none absolute inset-0 z-10"
+        {/* LEFT: Vertical Drawing Toolbar (always accessible in normal AND fullscreen modes) */}
+        <DrawingToolbar
+          activeTool={activeTool}
+          onSelectTool={setActiveTool}
+          magnetEnabled={magnetEnabled}
+          onToggleMagnet={() => setMagnetEnabled((m) => !m)}
+          allLocked={allLocked}
+          onToggleLockAll={() => setAllLocked((l) => !l)}
+          allHidden={allHidden}
+          onToggleHideAll={() => setAllHidden((h) => !h)}
+          canUndo={history.past.length > 0}
+          canRedo={history.future.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          drawingCount={drawings.length}
+          onDeleteAll={handleDeleteAllDrawings}
+          compact={!isFullscreen}
         />
+
+        {/* CENTER: Lightweight Charts Canvas + SMC Canvas + Independent Interactive SVG Drawing Layer */}
+        <div
+          className="relative flex-1 min-w-0 h-full overflow-hidden"
+          data-testid="smc-chart-surface"
+        >
+          <div ref={containerRef} className="h-full w-full" />
+          <canvas
+            ref={canvasRef}
+            className="pointer-events-none absolute inset-0 z-10"
+          />
+          <DrawingOverlaySVG
+            projector={projector}
+            renderTick={svgRenderTick}
+            symbol={symbol}
+            timeframe={timeframe}
+            uid={userId || 'local'}
+            decimals={spec.decimals}
+            intervalSec={intervalSec}
+            candles={candles}
+            drawings={drawings}
+            allHidden={allHidden}
+            allLocked={allLocked}
+            magnetEnabled={magnetEnabled}
+            activeTool={activeTool}
+            selectedDrawingId={selectedDrawingId}
+            defaultStyle={defaultStyle}
+            accountBalance={accountBalance}
+            riskPercent={riskPercent}
+            onSelectDrawing={setSelectedDrawingId}
+            onOpenSettings={(id) => {
+              setSelectedDrawingId(id);
+              setPanelTab('settings');
+              setPanelOpen(true);
+            }}
+            onCreateDrawing={handleCreateDrawing}
+            onUpdateDrawingLive={handleUpdateDrawingLive}
+            onCommitDrawingLive={handleCommitDrawingLive}
+            onDeleteDrawing={handleDeleteDrawing}
+            onResetToCrosshair={() => setActiveTool('crosshair')}
+          />
+        </div>
+
+        {/* RIGHT: Collapsible Drawing Properties & Object Tree Panel */}
+        {panelOpen && (
+          <DrawingPropertiesPanel
+            activeTab={panelTab}
+            onChangeTab={setPanelTab}
+            onClose={() => setPanelOpen(false)}
+            drawings={drawings}
+            selectedDrawingId={selectedDrawingId}
+            onSelectDrawing={setSelectedDrawingId}
+            onUpdateDrawing={handleUpdateDrawingById}
+            onDuplicateDrawing={handleDuplicateDrawing}
+            onDeleteDrawing={handleDeleteDrawing}
+            onSaveDefaultStyle={handleSaveDefaultStyle}
+            decimals={spec.decimals}
+          />
+        )}
+      </div>
+
+      {/* BOTTOM BAR: UTC Time Scale Info, Price Info, Active Tool Hint */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-800/90 bg-[#0D1424] px-3 py-1 font-mono text-[10.5px] text-slate-400 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+          <span className="text-sky-300 font-medium whitespace-nowrap">
+            {activeToolDef?.label ?? 'Crosshair'}
+          </span>
+          <span className="hidden sm:inline truncate text-slate-400">
+            {activeToolDef?.hint}
+          </span>
+          {magnetEnabled && (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-amber-300">
+              MAGNET
+            </span>
+          )}
+          {allLocked && (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-emerald-300">
+              LOCKED
+            </span>
+          )}
+          {allHidden && (
+            <span className="rounded bg-rose-500/15 px-1.5 py-0.2 text-rose-300">
+              HIDDEN
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3 ml-auto whitespace-nowrap">
+          {liveQuote && (
+            <span className="hidden md:inline text-slate-300">
+              Bid {liveQuote.bid.toFixed(spec.decimals)} · Ask {liveQuote.ask.toFixed(spec.decimals)}
+            </span>
+          )}
+          {isFullscreen && feedProvider && (
+            <span className="hidden lg:inline text-slate-500">{feedProvider}</span>
+          )}
+          <span className="text-slate-300">
+            {symbol} · {timeframe} ·{' '}
+            {isFullscreen
+              ? `${utcNow} UTC`
+              : lastTickTime
+              ? `${new Date(lastTickTime).toISOString().slice(11, 19)} UTC`
+              : activeBar
+              ? `${new Date(activeBar.time * 1000).toISOString().slice(11, 16)} UTC`
+              : 'UTC'}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -10,15 +10,16 @@ import {
   type ReplayScenarioId,
 } from './src/ict/candles';
 import { buildAnalystInputPayload } from './src/ict/engine';
-import type {
-  AIAnalysisResult,
-  CSNRRuleConfig,
-  Candle,
-  MarketSymbol,
-  NewsRiskLevel,
-  PersistedSignal,
-  StructuredSetupPayload,
-  Timeframe,
+import {
+  ALL_TIMEFRAMES,
+  type AIAnalysisResult,
+  type CSNRRuleConfig,
+  type Candle,
+  type MarketSymbol,
+  type NewsRiskLevel,
+  type PersistedSignal,
+  type StructuredSetupPayload,
+  type Timeframe,
 } from './src/ict/types';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -76,12 +77,20 @@ function mapTimeframeToBinance(tf: Timeframe): string {
       return '5m';
     case '15m':
       return '15m';
+    case '30m':
+      return '30m';
     case '1H':
       return '1h';
+    case '2H':
+      return '2h';
     case '4H':
       return '4h';
     case '1D':
       return '1d';
+    case '1W':
+      return '1w';
+    case '1M':
+      return '1M';
   }
 }
 
@@ -93,12 +102,20 @@ function mapTimeframeToOkx(tf: Timeframe): string {
       return '5m';
     case '15m':
       return '15m';
+    case '30m':
+      return '30m';
     case '1H':
       return '1H';
+    case '2H':
+      return '2H';
     case '4H':
       return '4H';
     case '1D':
       return '1D';
+    case '1W':
+      return '1W';
+    case '1M':
+      return '1M';
   }
 }
 
@@ -140,13 +157,29 @@ function mapTimeframeToYahoo(tf: Timeframe): { interval: string; range: string }
       return { interval: '5m', range: '5d' };
     case '15m':
       return { interval: '15m', range: '5d' };
+    case '30m':
+      return { interval: '30m', range: '1mo' };
     case '1H':
       return { interval: '60m', range: '1mo' };
+    case '2H':
+      return { interval: '60m', range: '3mo' };
     case '4H':
       return { interval: '60m', range: '3mo' };
     case '1D':
       return { interval: '1d', range: '1y' };
+    case '1W':
+      return { interval: '1wk', range: '5y' };
+    case '1M':
+      return { interval: '1mo', range: '10y' };
   }
+}
+
+function alignTimestampToBucket(unixSec: number, tfSec: number): number {
+  if (tfSec >= 2592000) {
+    const d = new Date(unixSec * 1000);
+    return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000);
+  }
+  return Math.floor(unixSec / tfSec) * tfSec;
 }
 
 interface SpotQuote {
@@ -217,7 +250,7 @@ async function fetchSwissquoteSpot(
 function bucketCandles(raw: Candle[], tfSec: number): Candle[] {
   const byBucket = new Map<number, Candle>();
   for (const c of raw) {
-    const bucketTime = Math.floor(c.time / tfSec) * tfSec;
+    const bucketTime = alignTimestampToBucket(c.time, tfSec);
     const existing = byBucket.get(bucketTime);
     if (!existing) {
       byBucket.set(bucketTime, { ...c, time: bucketTime });
@@ -326,16 +359,17 @@ function mergeSpotIntoBars(
   decimals: number
 ): { closedLtf: Candle[]; formingCandle: Candle } {
   const nowSec = spot ? Math.floor(spot.ts / 1000) : Math.floor(Date.now() / 1000);
-  const currentBucket = Math.floor(nowSec / tfSec) * tfSec;
+  const currentBucket = alignTimestampToBucket(nowSec, tfSec);
 
   const closedLtf = bars.filter((b) => b.time < currentBucket).slice(-160);
   const existingForming = bars.find((b) => b.time === currentBucket);
   const prevClose = closedLtf[closedLtf.length - 1]?.close ?? bars[bars.length - 1]?.close ?? 0;
+  const minRequired = tfSec >= 604800 ? 6 : 20;
 
   if (!spot) {
     const fallbackForming = existingForming ?? bars[bars.length - 1];
     return {
-      closedLtf: closedLtf.length >= 20 ? closedLtf : bars.slice(0, -1),
+      closedLtf: closedLtf.length >= minRequired ? closedLtf : bars.slice(0, -1),
       formingCandle: fallbackForming,
     };
   }
@@ -360,7 +394,7 @@ function mergeSpotIntoBars(
       };
 
   return {
-    closedLtf: closedLtf.length >= 20 ? closedLtf : bars.slice(0, -1),
+    closedLtf: closedLtf.length >= minRequired ? closedLtf : bars.slice(0, -1),
     formingCandle,
   };
 }
@@ -521,8 +555,9 @@ async function fetchLiveCandles(
     const mtfCandles = parseYahooBars(mtfPayload, 3600).slice(0, -1);
     const htfCandles = parseYahooBars(htfPayload, 86400).slice(0, -1);
 
-    if (allLtf.length < 20) {
-      throw new Error('Insufficient live closed candles returned');
+    const minBars = tfSec >= 604800 ? 6 : 20;
+    if (allLtf.length < minBars) {
+      throw new Error(`Timeframe ${timeframe} returned insufficient live candles from provider`);
     }
 
     const { closedLtf, formingCandle } = mergeSpotIntoBars(
@@ -588,7 +623,7 @@ async function startServer() {
     const scenario = (String(req.query.scenario || 'london_bullish_sweep') as ReplayScenarioId);
 
     const validSymbols: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
-    const validTfs: Timeframe[] = ['1m', '5m', '15m', '1H', '4H', '1D'];
+    const validTfs: readonly Timeframe[] = ALL_TIMEFRAMES;
 
     if (!validSymbols.includes(symbol) || !validTfs.includes(timeframe)) {
       res.status(400).json({ error: 'Unsupported symbol or timeframe.' });
@@ -652,7 +687,7 @@ async function startServer() {
     const symbol = (String(req.query.symbol || 'XAUUSD') as MarketSymbol);
     const timeframe = (String(req.query.timeframe || '5m') as Timeframe);
     const validSymbols: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
-    const validTfs: Timeframe[] = ['1m', '5m', '15m', '1H', '4H', '1D'];
+    const validTfs: readonly Timeframe[] = ALL_TIMEFRAMES;
 
     if (!validSymbols.includes(symbol) || !validTfs.includes(timeframe)) {
       res.status(400).json({ error: 'Unsupported symbol or timeframe.' });
@@ -794,7 +829,7 @@ async function startServer() {
 
               if (spot) {
                 const quoteSec = Math.floor(spot.ts / 1000);
-                const bucketTime = Math.floor(quoteSec / tfSec) * tfSec;
+                const bucketTime = alignTimestampToBucket(quoteSec, tfSec);
                 const price = roundPrice(spot.mid, decimals);
 
                 if (!currentForming) {

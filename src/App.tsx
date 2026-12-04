@@ -27,15 +27,16 @@ import {
   type ReplayScenarioId,
 } from './ict/candles';
 import { evaluateMultiTimeframeSetup } from './ict/engine';
-import type {
-  AIAnalysisResult,
-  CSNRRuleConfig,
-  Candle,
-  MarketSymbol,
-  NewsRiskLevel,
-  PersistedSignal,
-  RiskSettings,
-  Timeframe,
+import {
+  ALL_TIMEFRAMES,
+  type AIAnalysisResult,
+  type CSNRRuleConfig,
+  type Candle,
+  type MarketSymbol,
+  type NewsRiskLevel,
+  type PersistedSignal,
+  type RiskSettings,
+  type Timeframe,
 } from './ict/types';
 
 const CSNR_STORAGE_KEY = 'structuredesk_csnr_rule_v1';
@@ -47,7 +48,7 @@ const DEFAULT_CSNR_RULE: CSNRRuleConfig = {
 };
 
 const SYMBOLS: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
-const TIMEFRAMES: Timeframe[] = ['5m', '15m', '1H', '4H'];
+const TIMEFRAMES: readonly Timeframe[] = ALL_TIMEFRAMES;
 
 const DEFAULT_RISK_SETTINGS: RiskSettings = {
   accountBalance: 10000,
@@ -530,20 +531,21 @@ function WorkspaceView() {
                 ))}
               </div>
 
-              {/* Timeframe Selector */}
+              {/* Timeframe Selector (All 10 Timeframes) */}
               <div
                 role="group"
                 aria-label="Select entry timeframe"
-                className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1"
+                className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto max-w-full"
               >
                 {TIMEFRAMES.map((tf) => (
                   <button
                     key={tf}
                     type="button"
+                    aria-pressed={timeframe === tf}
                     onClick={() => handleSelectTimeframe(tf)}
-                    className={`rounded px-2.5 py-1 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`rounded px-2 py-1 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
                       timeframe === tf
-                        ? 'bg-slate-800 text-slate-100'
+                        ? 'bg-slate-800 text-emerald-300 ring-1 ring-emerald-500/40'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -737,11 +739,18 @@ function WorkspaceView() {
                 <SMCCandleChart
                   symbol={symbol}
                   timeframe={timeframe}
+                  onSelectSymbol={handleSelectSymbol}
+                  onSelectTimeframe={handleSelectTimeframe}
+                  userId={user?.uid ?? null}
+                  accountBalance={riskSettings.accountBalance}
+                  riskPercent={riskSettings.riskPercent}
                   candles={ltfCandles}
                   formingCandle={formingCandle}
                   liveQuote={liveQuote}
                   isLiveStream={feedMode === 'live' && streamConnected}
                   lastTickTime={lastTickTime}
+                  feedWarning={feedWarning}
+                  feedProvider={feedProvider}
                   analysis={ltfAnalysis}
                   setup={setup}
                   overlays={overlays}

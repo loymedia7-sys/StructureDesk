@@ -87,12 +87,40 @@
         "createdAt": { "type": "string" }
       },
       "required": ["adminId", "action"]
+    },
+    "ChartDrawing": {
+      "title": "ChartDrawing",
+      "description": "User-created technical analysis chart drawing stored in data coordinates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "symbol": { "type": "string", "maxLength": 16 },
+        "timeframe": { "type": "string", "maxLength": 8 },
+        "type": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 80 },
+        "group": { "type": "string", "maxLength": 60 },
+        "anchors": { "type": "array" },
+        "style": { "type": "object" },
+        "fibLevels": { "type": "array" },
+        "positionConfig": { "type": "object" },
+        "text": { "type": "string", "maxLength": 500 },
+        "visible": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "symbol", "timeframe", "type", "name", "group", "anchors", "style", "text", "visible", "locked", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "User profile and subscription state"
+    },
+    "/users/{userId}/chartDrawings/{drawingId}": {
+      "schema": { "$ref": "#/entities/ChartDrawing" },
+      "description": "User technical analysis chart drawings scoped by symbol and timeframe"
     },
     "/events/{eventId}": {
       "schema": { "$ref": "#/entities/Event" },

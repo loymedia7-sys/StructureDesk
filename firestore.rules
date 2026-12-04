@@ -6,6 +6,39 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidChartDrawing(data, userId, drawingId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'symbol', 'timeframe', 'type', 'name', 'group',
+          'anchors', 'style', 'text', 'visible', 'locked', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'symbol', 'timeframe', 'type', 'name', 'group',
+          'anchors', 'style', 'fibLevels', 'positionConfig', 'text',
+          'visible', 'locked', 'createdAt', 'updatedAt'
+        ])
+        && data.id == drawingId
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.symbol is string && data.symbol.size() > 0 && data.symbol.size() <= 16
+        && data.timeframe is string && data.timeframe.size() > 0 && data.timeframe.size() <= 8
+        && data.type is string && data.type.size() > 0 && data.type.size() <= 40
+        && data.name is string && data.name.size() <= 80
+        && data.group is string && data.group.size() <= 60
+        && data.anchors is list && data.anchors.size() >= 1 && data.anchors.size() <= 250
+        && data.style is map
+        && (!('fibLevels' in data) || (data.fibLevels is list && data.fibLevels.size() <= 20))
+        && (!('positionConfig' in data) || data.positionConfig is map)
+        && data.text is string && data.text.size() <= 500
+        && data.visible is bool
+        && data.locked is bool
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email != null && request.auth.token.email.lower() == 'loymedia7@gmail.com') ||
@@ -17,6 +50,25 @@ service cloud.firestore {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow create, update: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow delete: if isAdmin();
+
+      match /chartDrawings/{drawingId} {
+        allow get: if isSignedIn() && isValidId(drawingId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create: if isSignedIn()
+          && request.auth.uid == userId
+          && isValidId(drawingId)
+          && isValidChartDrawing(request.resource.data, userId, drawingId);
+        allow update: if isSignedIn()
+          && request.auth.uid == userId
+          && isValidId(drawingId)
+          && isValidChartDrawing(request.resource.data, userId, drawingId)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isSignedIn()
+          && isValidId(drawingId)
+          && (request.auth.uid == userId || isAdmin());
+      }
     }
 
     match /events/{eventId} {

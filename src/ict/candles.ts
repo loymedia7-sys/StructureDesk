@@ -24,12 +24,20 @@ export function timeframeSeconds(tf: Timeframe): number {
       return 300;
     case '15m':
       return 900;
+    case '30m':
+      return 1800;
     case '1H':
       return 3600;
+    case '2H':
+      return 7200;
     case '4H':
       return 14400;
     case '1D':
       return 86400;
+    case '1W':
+      return 604800;
+    case '1M':
+      return 2592000;
   }
 }
 

@@ -39,12 +39,20 @@ function mapToTradingViewInterval(tf: Timeframe): string {
       return '5';
     case '15m':
       return '15';
+    case '30m':
+      return '30';
     case '1H':
       return '60';
+    case '2H':
+      return '120';
     case '4H':
       return '240';
     case '1D':
       return 'D';
+    case '1W':
+      return 'W';
+    case '1M':
+      return 'M';
   }
 }
 

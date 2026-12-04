@@ -1,4 +1,27 @@
-export type Timeframe = '1m' | '5m' | '15m' | '1H' | '4H' | '1D';
+export type Timeframe =
+  | '1m'
+  | '5m'
+  | '15m'
+  | '30m'
+  | '1H'
+  | '2H'
+  | '4H'
+  | '1D'
+  | '1W'
+  | '1M';
+
+export const ALL_TIMEFRAMES: readonly Timeframe[] = [
+  '1m',
+  '5m',
+  '15m',
+  '30m',
+  '1H',
+  '2H',
+  '4H',
+  '1D',
+  '1W',
+  '1M',
+] as const;
 
 export type MarketSymbol = 'XAUUSD' | 'EURUSD' | 'GBPUSD' | 'USDJPY' | 'BTCUSDT';
 
