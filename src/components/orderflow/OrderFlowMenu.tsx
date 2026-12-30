@@ -26,6 +26,8 @@ const VIEW_ITEMS: ReadonlyArray<{
   sub: string;
 }> = [
   { key: 'candlestick', label: 'Candlestick', sub: 'Primary OHLC candles' },
+  { key: 'candleBubbles', label: 'Candle Lot Circles', sub: 'Buy/Sell lot order bubbles on each bar' },
+  { key: 'limitOrders', label: 'Buy / Sell Limit Walls', sub: 'Live resting L2 limit orders on chart' },
   { key: 'footprint', label: 'Footprint', sub: 'Bid × Ask / Delta per bar' },
   { key: 'volumeProfile', label: 'Volume Profile', sub: 'POC, VAH, VAL & histogram' },
   { key: 'cvd', label: 'CVD', sub: 'Cumulative Volume Delta panel' },
@@ -61,6 +63,8 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
 
     const enabledFlowCount = [
       settings.views.footprint,
+      settings.views.candleBubbles,
+      settings.views.limitOrders,
       settings.views.volumeProfile,
       settings.views.cvd,
       settings.views.dom,
@@ -193,6 +197,8 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
                         views: {
                           candlestick: true,
                           footprint: true,
+                          candleBubbles: true,
+                          limitOrders: true,
                           volumeProfile: true,
                           cvd: true,
                           dom: true,
@@ -214,6 +220,8 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
                         views: {
                           candlestick: true,
                           footprint: false,
+                          candleBubbles: false,
+                          limitOrders: false,
                           volumeProfile: false,
                           cvd: false,
                           dom: false,
@@ -316,6 +324,69 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
                       />
                     </label>
                   </div>
+                </div>
+
+                {/* Candle Lot Circles & Limit Walls Settings */}
+                <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Lot Circles & Resting Limit Walls
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label>
+                      <span className="text-[10px] text-slate-400">
+                        Circle Scale ({settings.bubbleScale.toFixed(1)}x)
+                      </span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.1}
+                        value={settings.bubbleScale}
+                        onChange={(e) =>
+                          onUpdateSettings((prev) => ({
+                            ...prev,
+                            bubbleScale: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1.5 w-full accent-sky-400"
+                      />
+                    </label>
+                    <label>
+                      <span className="text-[10px] text-slate-400">
+                        Limit Walls ({settings.limitWallLevels}/side)
+                      </span>
+                      <input
+                        type="range"
+                        min={2}
+                        max={15}
+                        step={1}
+                        value={settings.limitWallLevels}
+                        onChange={(e) =>
+                          onUpdateSettings((prev) => ({
+                            ...prev,
+                            limitWallLevels: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1.5 w-full accent-sky-400"
+                      />
+                    </label>
+                  </div>
+                  <label className="block">
+                    <span className="text-[10px] text-slate-400">Min Lot Filter (Hide Smaller Circles)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      value={settings.bubbleMinSize}
+                      onChange={(e) =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          bubbleMinSize: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-0.5 w-full rounded border border-slate-700 bg-[#0B1120] px-2 py-1 text-[11px] text-slate-100"
+                    />
+                  </label>
                 </div>
 
                 {/* Volume Profile Settings */}

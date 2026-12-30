@@ -49,6 +49,8 @@ export type DrawingType =
   // Trading Position Tools
   | 'long_position'
   | 'short_position'
+  | 'buy_limit'
+  | 'sell_limit'
   | 'entry_price'
   | 'stop_loss'
   | 'take_profit';

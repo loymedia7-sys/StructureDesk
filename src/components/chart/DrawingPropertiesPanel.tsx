@@ -804,6 +804,89 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = Rea
               </div>
             )}
 
+            {/* Buy Limit / Sell Limit Order Settings */}
+            {(selected.type === 'buy_limit' || selected.type === 'sell_limit') && (
+              <div className="space-y-2 border-t border-slate-800 pt-3">
+                <p
+                  className={`text-[10px] font-semibold uppercase tracking-wider ${
+                    selected.type === 'buy_limit' ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {selected.type === 'buy_limit' ? 'Buy Limit Order' : 'Sell Limit Order'}
+                </p>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Limit Price</span>
+                    <input
+                      type="number"
+                      step={Math.pow(10, -decimals)}
+                      value={Number(selected.anchors[0]?.price ?? 0).toFixed(decimals)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) {
+                          onUpdateDrawing(selected.id, (d) => ({
+                            ...d,
+                            anchors: [{ ...d.anchors[0], price: v }],
+                            updatedAt: Date.now(),
+                          }));
+                        }
+                      }}
+                      className="w-28 rounded border border-slate-700 bg-[#0B1120] px-2 py-0.5 text-right text-slate-100"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Lot Size</span>
+                    <input
+                      type="number"
+                      min={0.01}
+                      max={10000}
+                      step={0.01}
+                      value={selected.positionConfig?.quantity ?? 0.1}
+                      onChange={(e) => {
+                        const v = Math.max(0.01, Number(e.target.value) || 0.01);
+                        onUpdateDrawing(selected.id, (d) => ({
+                          ...d,
+                          positionConfig: {
+                            accountBalance: d.positionConfig?.accountBalance ?? 10000,
+                            riskPercent: d.positionConfig?.riskPercent ?? 1,
+                            quantity: Number(v.toFixed(2)),
+                          },
+                          updatedAt: Date.now(),
+                        }));
+                      }}
+                      className="w-28 rounded border border-slate-700 bg-[#0B1120] px-2 py-0.5 text-right text-slate-100"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0].map((presetLot) => (
+                      <button
+                        key={presetLot}
+                        type="button"
+                        onClick={() =>
+                          onUpdateDrawing(selected.id, (d) => ({
+                            ...d,
+                            positionConfig: {
+                              accountBalance: d.positionConfig?.accountBalance ?? 10000,
+                              riskPercent: d.positionConfig?.riskPercent ?? 1,
+                              quantity: presetLot,
+                            },
+                            updatedAt: Date.now(),
+                          }))
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+                          (selected.positionConfig?.quantity ?? 0.1) === presetLot
+                            ? 'border-sky-500/60 bg-sky-500/20 text-sky-300'
+                            : 'border-slate-800 bg-[#0B1120] text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {presetLot.toFixed(2)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Fibonacci Levels Editor */}
             {isFibonacciTool(selected.type) && selected.fibLevels && (
               <div className="space-y-2 border-t border-slate-800 pt-3">

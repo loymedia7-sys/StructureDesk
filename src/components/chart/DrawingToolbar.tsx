@@ -137,6 +137,10 @@ export function renderToolIcon(toolId: ActiveToolId, className = 'h-4 w-4') {
       return <TrendingUp className={className} />;
     case 'short_position':
       return <TrendingDown className={className} />;
+    case 'buy_limit':
+      return <ArrowUpRight className={`${className} text-emerald-400`} />;
+    case 'sell_limit':
+      return <ArrowDownRight className={`${className} text-rose-400`} />;
     case 'entry_price':
       return <ArrowRight className={className} />;
     case 'stop_loss':

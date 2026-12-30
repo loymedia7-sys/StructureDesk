@@ -182,3 +182,57 @@ test('computeVolumeProfile computes POC, VAH, VAL, Developing POC, and labels OH
   });
   assert.ok(signals.some((s) => s.type === 'hvn'));
 });
+
+test('computeCandleLotBubbles computes real trade circles, kline buy/sell bubbles, and refuses unavailable zero-volume feeds', async () => {
+  const { computeCandleLotBubbles } = await import('./engine');
+  const candles: Candle[] = [
+    { time: 1700000100, open: 2650, high: 2654, low: 2649, close: 2653, volume: 40 },
+    { time: 1700000400, open: 2653, high: 2655, low: 2650, close: 2651, volume: 50 },
+    { time: 1700000700, open: 2651, high: 2656, low: 2650, close: 2655, volume: 25 },
+  ];
+  const trades: TradeTick[] = [
+    { id: '1', time: candles[2].time + 10, timeMs: (candles[2].time + 10) * 1000, price: 2652.0, qty: 12, side: 'buy' },
+    { id: '2', time: candles[2].time + 20, timeMs: (candles[2].time + 20) * 1000, price: 2654.0, qty: 8, side: 'buy' },
+    { id: '3', time: candles[2].time + 30, timeMs: (candles[2].time + 30) * 1000, price: 2651.0, qty: 5, side: 'sell' },
+  ];
+
+  const realRes = computeCandleLotBubbles({
+    candles,
+    trades,
+    tradesQuality: 'real_exchange',
+    tradesProvider: 'Binance Spot',
+    klineBuyVolumes: [
+      { time: candles[0].time, totalVolume: 40, buyVolume: 30 },
+      { time: candles[1].time, totalVolume: 50, buyVolume: 15 },
+    ],
+    klineBuyVolQuality: 'real_exchange',
+    klineBuyVolProvider: 'Binance Spot',
+    intervalSec: 300,
+    decimals: 2,
+    settings: { ...DEFAULT_ORDER_FLOW_SETTINGS, allowOhlcvEstimates: false },
+  });
+
+  assert.equal(realRes.quality, 'real_exchange');
+  assert.equal(realRes.bubbles.length, 3);
+  assert.equal(realRes.bubbles[0].side, 'buy');
+  assert.equal(realRes.bubbles[1].side, 'sell');
+  assert.equal(realRes.bubbles[2].side, 'buy');
+  assert.equal(realRes.bubbles[2].totalLots, 25);
+  assert.equal(realRes.bubbles[2].price, 2652.8); // VWAP of buy trades: (12*2652 + 8*2654)/20
+
+  const zeroVolCandles = candles.map((c) => ({ ...c, volume: 0 }));
+  const unavailRes = computeCandleLotBubbles({
+    candles: zeroVolCandles,
+    trades: [],
+    tradesQuality: 'unavailable',
+    tradesProvider: 'Yahoo FX',
+    klineBuyVolumes: [],
+    klineBuyVolQuality: 'unavailable',
+    klineBuyVolProvider: 'Yahoo FX',
+    intervalSec: 300,
+    decimals: 2,
+    settings: { ...DEFAULT_ORDER_FLOW_SETTINGS, allowOhlcvEstimates: true },
+  });
+  assert.equal(unavailRes.quality, 'unavailable');
+  assert.equal(unavailRes.bubbles.length, 0);
+});

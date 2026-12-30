@@ -92,9 +92,13 @@ export function sanitizeDrawingForStorage(
   }
 
   if (drawing.positionConfig) {
+    const qty = Number(drawing.positionConfig.quantity);
     payload.positionConfig = {
       accountBalance: Math.max(1, Number(drawing.positionConfig.accountBalance) || 10000),
       riskPercent: Math.max(0.05, Math.min(100, Number(drawing.positionConfig.riskPercent) || 1)),
+      ...(Number.isFinite(qty) && qty > 0
+        ? { quantity: Math.max(0.01, Math.min(10000, Number(qty.toFixed(2)))) }
+        : {}),
     };
   }
 

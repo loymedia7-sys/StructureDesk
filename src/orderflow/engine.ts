@@ -1,6 +1,8 @@
 import type { Candle, ICTEngineAnalysis, TrendBias } from '../ict/types';
 import type { MSNRAnalysisResult } from '../msnr/types';
 import type {
+  CandleLotBubble,
+  CandleLotBubblesResult,
   CVDDivergence,
   CVDPoint,
   CVDResult,
@@ -1207,5 +1209,232 @@ export function evaluateOrderFlowMSNRConfluence(params: {
     dataQualitySummary,
     summary,
     items,
+  };
+}
+
+/**
+ * Compute per-candle Lot Order Bubbles (Trade Circles) directly on candles.
+ * Priority:
+ * 1. Real / Exchange-Proxy aggressor trades (exact VWAP buy/sell lot execution clusters)
+ * 2. Real exchange kline takerBuyBaseAssetVolume (exact per-bar buy/sell lot split)
+ * 3. Transparent opt-in OHLCV estimation (only when allowOhlcvEstimates && volume > 0)
+ * 4. Strict 'unavailable' when no volume or trade feed exists (never fabricates fake lots).
+ */
+export function computeCandleLotBubbles(params: {
+  candles: Candle[];
+  trades: TradeTick[];
+  tradesQuality: OrderFlowDataQuality;
+  tradesProvider: string;
+  tradesUnavailableReason?: string;
+  klineBuyVolumes: Array<{ time: number; totalVolume: number; buyVolume: number }>;
+  klineBuyVolQuality: OrderFlowDataQuality;
+  klineBuyVolProvider: string;
+  intervalSec: number;
+  decimals: number;
+  settings: OrderFlowSettings;
+}): CandleLotBubblesResult {
+  const {
+    candles,
+    trades,
+    tradesQuality,
+    tradesProvider,
+    tradesUnavailableReason,
+    klineBuyVolumes,
+    klineBuyVolQuality,
+    klineBuyVolProvider,
+    intervalSec,
+    decimals,
+    settings,
+  } = params;
+
+  if (candles.length === 0) {
+    return {
+      quality: 'unavailable',
+      provider: tradesProvider || klineBuyVolProvider || 'No Data',
+      unavailableReason: 'No candles loaded for Candle Lot Order Circles.',
+      bubbles: [],
+      maxLots: 0,
+    };
+  }
+
+  const safeInterval = Math.max(60, intervalSec);
+  const candleByTime = new Map<number, Candle>();
+  for (const c of candles) {
+    candleByTime.set(c.time, c);
+  }
+
+  const klineByTime = new Map<number, { totalVolume: number; buyVolume: number }>();
+  if (klineBuyVolQuality !== 'unavailable' && klineBuyVolQuality !== 'estimated_ohlcv') {
+    for (const k of klineBuyVolumes) {
+      if (k.totalVolume > 0) {
+        klineByTime.set(k.time, { totalVolume: k.totalVolume, buyVolume: k.buyVolume });
+      }
+    }
+  }
+
+  // Group real/proxy aggressor trades into aligned candle buckets
+  const tradesByCandle = new Map<
+    number,
+    {
+      buyQty: number;
+      buyPriceVol: number;
+      sellQty: number;
+      sellPriceVol: number;
+    }
+  >();
+
+  const hasRealTrades =
+    (tradesQuality === 'real_exchange' || tradesQuality === 'proxy_exchange') &&
+    trades.length > 0;
+
+  if (hasRealTrades) {
+    for (const t of trades) {
+      const bucket = alignBucket(t.time, safeInterval);
+      if (!candleByTime.has(bucket)) continue;
+      let acc = tradesByCandle.get(bucket);
+      if (!acc) {
+        acc = { buyQty: 0, buyPriceVol: 0, sellQty: 0, sellPriceVol: 0 };
+        tradesByCandle.set(bucket, acc);
+      }
+      if (t.side === 'buy') {
+        acc.buyQty += t.qty;
+        acc.buyPriceVol += t.price * t.qty;
+      } else {
+        acc.sellQty += t.qty;
+        acc.sellPriceVol += t.price * t.qty;
+      }
+    }
+  }
+
+  const rawBubbles: Array<Omit<CandleLotBubble, 'intensity'>> = [];
+  let sawRealExchange = false;
+  let sawProxyExchange = false;
+  let sawEstimated = false;
+
+  const recentCandles = candles.slice(-140);
+  for (const c of recentCandles) {
+    const tradeAgg = tradesByCandle.get(c.time);
+    if (tradeAgg && tradeAgg.buyQty + tradeAgg.sellQty > 0) {
+      const q = tradesQuality;
+      if (q === 'real_exchange') sawRealExchange = true;
+      else if (q === 'proxy_exchange') sawProxyExchange = true;
+
+      const totalLots = tradeAgg.buyQty + tradeAgg.sellQty;
+      const deltaLots = tradeAgg.buyQty - tradeAgg.sellQty;
+      const side: 'buy' | 'sell' = deltaLots >= 0 ? 'buy' : 'sell';
+      const dominantPrice =
+        side === 'buy' && tradeAgg.buyQty > 0
+          ? tradeAgg.buyPriceVol / tradeAgg.buyQty
+          : tradeAgg.sellQty > 0
+          ? tradeAgg.sellPriceVol / tradeAgg.sellQty
+          : (c.open + c.close) / 2;
+
+      if (totalLots >= settings.bubbleMinSize) {
+        rawBubbles.push({
+          id: `bub-tr-${c.time}`,
+          time: c.time,
+          price: roundToDecimals(dominantPrice, decimals),
+          side,
+          buyLots: Number(tradeAgg.buyQty.toFixed(4)),
+          sellLots: Number(tradeAgg.sellQty.toFixed(4)),
+          totalLots: Number(totalLots.toFixed(4)),
+          deltaLots: Number(deltaLots.toFixed(4)),
+          quality: q,
+        });
+      }
+      continue;
+    }
+
+    const klineVol = klineByTime.get(c.time);
+    if (klineVol && klineVol.totalVolume > 0) {
+      const q = klineBuyVolQuality;
+      if (q === 'real_exchange') sawRealExchange = true;
+      else if (q === 'proxy_exchange') sawProxyExchange = true;
+
+      const buyLots = Math.max(0, Math.min(klineVol.totalVolume, klineVol.buyVolume));
+      const sellLots = Math.max(0, klineVol.totalVolume - buyLots);
+      const deltaLots = buyLots - sellLots;
+      const side: 'buy' | 'sell' = deltaLots >= 0 ? 'buy' : 'sell';
+      const anchorPrice = (c.open + c.close) / 2;
+
+      if (klineVol.totalVolume >= settings.bubbleMinSize) {
+        rawBubbles.push({
+          id: `bub-kl-${c.time}`,
+          time: c.time,
+          price: roundToDecimals(anchorPrice, decimals),
+          side,
+          buyLots: Number(buyLots.toFixed(4)),
+          sellLots: Number(sellLots.toFixed(4)),
+          totalLots: Number(klineVol.totalVolume.toFixed(4)),
+          deltaLots: Number(deltaLots.toFixed(4)),
+          quality: q,
+        });
+      }
+      continue;
+    }
+
+    // Transparent opt-in OHLCV estimation (only when candle reports real volume > 0)
+    if (settings.allowOhlcvEstimates && Number.isFinite(c.volume) && c.volume > 0) {
+      sawEstimated = true;
+      const range = Math.max(c.high - c.low, 1e-9);
+      const buyRatio = Math.max(0.05, Math.min(0.95, (c.close - c.low) / range));
+      const buyLots = c.volume * buyRatio;
+      const sellLots = c.volume * (1 - buyRatio);
+      const deltaLots = buyLots - sellLots;
+      const side: 'buy' | 'sell' = c.close >= c.open ? 'buy' : 'sell';
+      const anchorPrice = (c.open + c.close) / 2;
+
+      if (c.volume >= settings.bubbleMinSize) {
+        rawBubbles.push({
+          id: `bub-est-${c.time}`,
+          time: c.time,
+          price: roundToDecimals(anchorPrice, decimals),
+          side,
+          buyLots: Number(buyLots.toFixed(4)),
+          sellLots: Number(sellLots.toFixed(4)),
+          totalLots: Number(c.volume.toFixed(4)),
+          deltaLots: Number(deltaLots.toFixed(4)),
+          quality: 'estimated_ohlcv',
+        });
+      }
+    }
+  }
+
+  if (rawBubbles.length === 0) {
+    return {
+      quality: 'unavailable',
+      provider: tradesProvider || klineBuyVolProvider || 'OHLCV Feed',
+      unavailableReason:
+        tradesUnavailableReason ??
+        'No trade-level or candle volume data available for Candle Lot Order Circles.',
+      bubbles: [],
+      maxLots: 0,
+    };
+  }
+
+  const maxLots = Math.max(...rawBubbles.map((b) => b.totalLots), 1e-9);
+  const bubbles: CandleLotBubble[] = rawBubbles.map((b) => ({
+    ...b,
+    intensity: Math.max(0.08, Math.min(1, b.totalLots / maxLots)),
+  }));
+
+  const quality: OrderFlowDataQuality = sawRealExchange
+    ? 'real_exchange'
+    : sawProxyExchange
+    ? 'proxy_exchange'
+    : sawEstimated
+    ? 'estimated_ohlcv'
+    : 'unavailable';
+
+  const provider =
+    quality === 'real_exchange' || quality === 'proxy_exchange'
+      ? tradesProvider || klineBuyVolProvider
+      : 'OHLCV Candle Volume Estimate';
+
+  return {
+    quality,
+    provider,
+    bubbles,
+    maxLots,
   };
 }

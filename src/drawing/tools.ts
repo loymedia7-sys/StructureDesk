@@ -419,6 +419,24 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         hint: 'Click to mark an Entry Price level',
       },
       {
+        id: 'buy_limit',
+        label: 'Buy Limit',
+        shortLabel: 'Buy Lmt',
+        category: 'trading',
+        creationMode: 'single',
+        defaultText: 'BUY LIMIT',
+        hint: 'Click a price level to place a draggable Buy Limit order with lot size',
+      },
+      {
+        id: 'sell_limit',
+        label: 'Sell Limit',
+        shortLabel: 'Sell Lmt',
+        category: 'trading',
+        creationMode: 'single',
+        defaultText: 'SELL LIMIT',
+        hint: 'Click a price level to place a draggable Sell Limit order with lot size',
+      },
+      {
         id: 'stop_loss',
         label: 'Stop Loss',
         shortLabel: 'SL',
@@ -465,12 +483,20 @@ export function isPositionTool(type: DrawingType): boolean {
   return type === 'long_position' || type === 'short_position';
 }
 
+export function isLimitOrderTool(type: DrawingType): boolean {
+  return type === 'buy_limit' || type === 'sell_limit';
+}
+
 export function getToolDefaultStyle(
   type: DrawingType,
   userDefaultStyle: DrawingStyle = DEFAULT_DRAWING_STYLE
 ): DrawingStyle {
   const base: DrawingStyle = { ...userDefaultStyle };
   switch (type) {
+    case 'buy_limit':
+      return { ...base, color: '#10B981', fillColor: '#064E3B', lineWidth: 1.75, lineStyle: 'dashed', extendRight: true };
+    case 'sell_limit':
+      return { ...base, color: '#EF4444', fillColor: '#7F1D1D', lineWidth: 1.75, lineStyle: 'dashed', extendRight: true };
     case 'entry_price':
       return { ...base, color: '#38BDF8', fillColor: '#38BDF8', lineStyle: 'solid', extendRight: true };
     case 'stop_loss':
@@ -566,6 +592,8 @@ export function createNewDrawing(params: {
     fibLevels: getDefaultFibLevelsForType(type),
     positionConfig: isPositionTool(type)
       ? { accountBalance, riskPercent }
+      : isLimitOrderTool(type)
+      ? { accountBalance, riskPercent, quantity: 0.1 }
       : undefined,
     text: def.defaultText ?? '',
     visible: true,

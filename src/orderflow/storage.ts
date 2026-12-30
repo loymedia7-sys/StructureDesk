@@ -6,6 +6,8 @@ export const DEFAULT_ORDER_FLOW_SETTINGS: OrderFlowSettings = {
   views: {
     candlestick: true,
     footprint: false,
+    candleBubbles: false,
+    limitOrders: false,
     volumeProfile: false,
     cvd: false,
     dom: false,
@@ -17,6 +19,9 @@ export const DEFAULT_ORDER_FLOW_SETTINGS: OrderFlowSettings = {
   imbalancePercent: 300,
   minImbalanceVolume: 0.05,
   stackedImbalanceCount: 3,
+  bubbleMinSize: 0,
+  bubbleScale: 1.0,
+  limitWallLevels: 8,
   volumeProfileMode: 'visible',
   valueAreaPercent: 70,
   volumeProfileBins: 30,

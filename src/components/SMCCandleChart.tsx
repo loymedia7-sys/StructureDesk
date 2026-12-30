@@ -94,6 +94,7 @@ import { FloatingDrawingToolbar } from './chart/FloatingDrawingToolbar';
 import { ThemeToggleButton, useTheme, type ThemeMode } from '../context/ThemeContext';
 import {
   buildFootprintCandles,
+  computeCandleLotBubbles,
   computeCVDSeries,
   computeVolumeProfile,
   detectOrderFlowSignals,
@@ -104,9 +105,11 @@ import {
   saveOrderFlowSettings,
 } from '../orderflow/storage';
 import type {
+  CandleLotBubblesResult,
   CVDResult,
   FootprintResult,
   HeatmapBucketSnapshot,
+  OrderBookSnapshot,
   OrderFlowApiResponse,
   OrderFlowSettings,
   OrderFlowSignal,
@@ -465,6 +468,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
   const anyOrderFlowActive =
     orderFlowSettings.views.footprint ||
+    orderFlowSettings.views.candleBubbles ||
+    orderFlowSettings.views.limitOrders ||
     orderFlowSettings.views.volumeProfile ||
     orderFlowSettings.views.cvd ||
     orderFlowSettings.views.dom ||
@@ -597,6 +602,36 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     ]
   );
 
+  const candleBubblesResult: CandleLotBubblesResult = useMemo(
+    () =>
+      computeCandleLotBubbles({
+        candles: allBars,
+        trades: effectiveTrades,
+        tradesQuality: effectiveTradesQuality,
+        tradesProvider: effectiveTradesProvider,
+        tradesUnavailableReason: effectiveTradesUnavailableReason,
+        klineBuyVolumes: effectiveKlineBuyVolumes,
+        klineBuyVolQuality: effectiveKlineBuyVolQuality,
+        klineBuyVolProvider: effectiveKlineBuyVolProvider,
+        intervalSec,
+        decimals: spec.decimals,
+        settings: orderFlowSettings,
+      }),
+    [
+      allBars,
+      effectiveTrades,
+      effectiveTradesQuality,
+      effectiveTradesProvider,
+      effectiveTradesUnavailableReason,
+      effectiveKlineBuyVolumes,
+      effectiveKlineBuyVolQuality,
+      effectiveKlineBuyVolProvider,
+      intervalSec,
+      spec.decimals,
+      orderFlowSettings,
+    ]
+  );
+
   const orderFlowSignals: OrderFlowSignal[] = useMemo(
     () =>
       detectOrderFlowSignals({
@@ -639,6 +674,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const candidates = [
       effectiveDom?.quality,
       footprintResult.quality,
+      candleBubblesResult.quality,
       cvdResult.quality,
       volumeProfileResult.quality,
     ].filter(Boolean);
@@ -650,6 +686,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     isReplayFeed,
     effectiveDom?.quality,
     footprintResult.quality,
+    candleBubblesResult.quality,
     cvdResult.quality,
     volumeProfileResult.quality,
   ]);
@@ -664,6 +701,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   // Order Flow refs so drawOverlay stays []-stable at 60fps
   const orderFlowSettingsRef = useRef<OrderFlowSettings>(orderFlowSettings);
   const footprintRef = useRef<FootprintResult>(footprintResult);
+  const candleBubblesRef = useRef<CandleLotBubblesResult>(candleBubblesResult);
+  const domRef = useRef<OrderBookSnapshot | null>(effectiveDom);
   const volumeProfileRef = useRef<VolumeProfileResult>(volumeProfileResult);
   const heatmapSnapshotsRef = useRef<HeatmapBucketSnapshot[]>(heatmapSnapshots);
   const orderFlowSignalsRef = useRef<OrderFlowSignal[]>(orderFlowSignals);
@@ -672,6 +711,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
   orderFlowSettingsRef.current = orderFlowSettings;
   footprintRef.current = footprintResult;
+  candleBubblesRef.current = candleBubblesResult;
+  domRef.current = effectiveDom;
   volumeProfileRef.current = volumeProfileResult;
   heatmapSnapshotsRef.current = heatmapSnapshots;
   orderFlowSignalsRef.current = orderFlowSignals;
@@ -761,13 +802,15 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    // ─── ORDER FLOW CANVAS LAYERS (Heatmap, Volume Profile, Footprint, Signals) ───
+    // ─── ORDER FLOW CANVAS LAYERS (Heatmap, Limit Walls, Volume Profile, Footprint, Lot Circles, Signals) ───
     // Rendered before SMC/MSNR so Order Flow works cleanly in BOTH strategy modes
     const ofSettings = orderFlowSettingsRef.current;
     if (
       ofSettings.views.liquidityHeatmap ||
+      ofSettings.views.limitOrders ||
       ofSettings.views.volumeProfile ||
       ofSettings.views.footprint ||
+      ofSettings.views.candleBubbles ||
       ofSettings.views.signals
     ) {
       drawOrderFlowCanvas({
@@ -780,6 +823,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         theme: themeRef.current,
         settings: ofSettings,
         footprint: footprintRef.current,
+        candleBubbles: candleBubblesRef.current,
+        dom: domRef.current,
         volumeProfile: volumeProfileRef.current,
         heatmapSnapshots: heatmapSnapshotsRef.current,
         signals: orderFlowSignalsRef.current,
@@ -1711,6 +1756,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     overlays,
     orderFlowSettings,
     footprintResult,
+    candleBubblesResult,
+    effectiveDom,
     volumeProfileResult,
     heatmapSnapshots,
     orderFlowSignals,
@@ -2607,11 +2654,18 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
           {/* Compact Order Flow Data Integrity & Unavailable Notice */}
           {(orderFlowSettings.views.footprint ||
+            orderFlowSettings.views.candleBubbles ||
+            orderFlowSettings.views.limitOrders ||
             orderFlowSettings.views.liquidityHeatmap ||
             orderFlowSettings.views.volumeProfile) && (
             (() => {
               const footprintUnavailable =
                 orderFlowSettings.views.footprint && footprintResult.quality === 'unavailable';
+              const bubblesUnavailable =
+                orderFlowSettings.views.candleBubbles && candleBubblesResult.quality === 'unavailable';
+              const limitUnavailable =
+                orderFlowSettings.views.limitOrders &&
+                (isReplayFeed || orderFlowData?.dom.quality === 'unavailable');
               const heatmapUnavailable =
                 orderFlowSettings.views.liquidityHeatmap &&
                 heatmapSnapshots.length === 0 &&
@@ -2622,11 +2676,18 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
               const unavailableText = footprintUnavailable
                 ? footprintResult.unavailableReason
+                : limitUnavailable
+                ? isReplayFeed
+                  ? 'Live resting Buy Limit / Sell Limit order book walls are unavailable during Historical Replay. You can still place manual Buy Limit / Sell Limit lines from the left toolbar.'
+                  : orderFlowData?.dom.note ??
+                    'Live L2 resting Buy Limit / Sell Limit liquidity is unavailable from this feed.'
                 : heatmapUnavailable
                 ? isReplayFeed
                   ? 'Live L2 order-book history for Liquidity Heatmap is unavailable during Historical Replay.'
                   : orderFlowData?.dom.note ??
                     'Live L2 order book is unavailable from this feed for Liquidity Heatmap.'
+                : bubblesUnavailable
+                ? candleBubblesResult.unavailableReason
                 : vpUnavailable
                 ? volumeProfileResult.unavailableReason
                 : null;
@@ -2660,6 +2721,17 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                     provider={activeOrderFlowProvider}
                     compact
                   />
+                  {orderFlowSettings.views.candleBubbles && candleBubblesResult.bubbles.length > 0 && (
+                    <span className="font-mono text-[10px] text-emerald-300">
+                      LOT CIRCLES ({candleBubblesResult.bubbles.length})
+                    </span>
+                  )}
+                  {orderFlowSettings.views.limitOrders && effectiveDom && effectiveDom.quality !== 'unavailable' && (
+                    <span className="font-mono text-[10px] text-sky-300">
+                      LIMIT WALLS ({Math.min(orderFlowSettings.limitWallLevels, effectiveDom.bids.length)}B/
+                      {Math.min(orderFlowSettings.limitWallLevels, effectiveDom.asks.length)}S)
+                    </span>
+                  )}
                   {orderFlowSettings.views.footprint && footprintResult.candles.length > 0 && (
                     <span className="font-mono text-[10px] text-slate-400">
                       FP {orderFlowSettings.footprintMode.replace('_', '×').toUpperCase()} ({footprintResult.candles.length} bars)
@@ -2685,6 +2757,17 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                 handleUpdateDrawingById(selectedDrawing.id, (d) => ({
                   ...d,
                   style: { ...d.style, ...patch },
+                  updatedAt: Date.now(),
+                }))
+              }
+              onUpdateLotSize={(lot) =>
+                handleUpdateDrawingById(selectedDrawing.id, (d) => ({
+                  ...d,
+                  positionConfig: {
+                    accountBalance: d.positionConfig?.accountBalance ?? accountBalance,
+                    riskPercent: d.positionConfig?.riskPercent ?? riskPercent,
+                    quantity: lot,
+                  },
                   updatedAt: Date.now(),
                 }))
               }

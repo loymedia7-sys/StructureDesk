@@ -1,7 +1,9 @@
 import type { IChartApi, ISeriesApi, SeriesType, UTCTimestamp } from 'lightweight-charts';
 import type {
+  CandleLotBubblesResult,
   FootprintResult,
   HeatmapBucketSnapshot,
+  OrderBookSnapshot,
   OrderFlowSettings,
   OrderFlowSignal,
   VolumeProfileResult,
@@ -36,15 +38,17 @@ export interface DrawOrderFlowCanvasParams {
   theme: ThemeMode;
   settings: OrderFlowSettings;
   footprint: FootprintResult;
+  candleBubbles: CandleLotBubblesResult;
+  dom: OrderBookSnapshot | null;
   volumeProfile: VolumeProfileResult;
   heatmapSnapshots: HeatmapBucketSnapshot[];
   signals: OrderFlowSignal[];
 }
 
 /**
- * Render active Order Flow visual layers (Liquidity Heatmap, Footprint cells,
- * Volume Profile histogram + POC/VAH/VAL + Developing POC, and Order Flow Signals)
- * directly on the chart overlay canvas for 60fps zoom/scroll synchronization.
+ * Render active Order Flow visual layers (Liquidity Heatmap, Resting Buy/Sell Limit Walls,
+ * Volume Profile + POC/VAH/VAL + Developing POC, Footprint cells, Candle Lot Order Circles,
+ * and Order Flow Signals) directly on the chart overlay canvas at 60fps.
  */
 export function drawOrderFlowCanvas(params: DrawOrderFlowCanvasParams): void {
   const {
@@ -57,6 +61,8 @@ export function drawOrderFlowCanvas(params: DrawOrderFlowCanvasParams): void {
     theme,
     settings,
     footprint,
+    candleBubbles,
+    dom,
     volumeProfile,
     heatmapSnapshots,
     signals,
@@ -364,6 +370,135 @@ export function drawOrderFlowCanvas(params: DrawOrderFlowCanvasParams): void {
       ctx.fillStyle = isLight ? '#475569' : '#94A3B8';
       ctx.fillText(formatCompactVol(fc.totalVolume), cx, plotBottom - 5);
       ctx.textAlign = 'left';
+    }
+  }
+
+  // ─── 3b. RESTING BUY LIMIT / SELL LIMIT WALLS (Real / Proxy L2 Order Book on Chart) ───
+  if (views.limitOrders && dom && dom.quality !== 'unavailable') {
+    const maxLevels = Math.max(2, Math.min(15, settings.limitWallLevels || 8));
+    const topBids = [...dom.bids]
+      .sort((a, b) => (a.isLargeWall === b.isLargeWall ? b.size - a.size : a.isLargeWall ? -1 : 1))
+      .slice(0, maxLevels);
+    const topAsks = [...dom.asks]
+      .sort((a, b) => (a.isLargeWall === b.isLargeWall ? b.size - a.size : a.isLargeWall ? -1 : 1))
+      .slice(0, maxLevels);
+
+    const maxWallSize = Math.max(
+      ...topBids.map((b) => b.size),
+      ...topAsks.map((a) => a.size),
+      1e-6
+    );
+    const wallRightEdge = plotRight - (views.volumeProfile ? Math.min(144, plotRight * 0.22) : 6);
+    const wallMaxBarW = Math.min(130, plotRight * 0.22);
+    const rayStartX = Math.max(12, wallRightEdge - Math.min(260, plotRight * 0.42));
+
+    const drawLimitLevel = (
+      price: number,
+      size: number,
+      isLargeWall: boolean,
+      side: 'buy_limit' | 'sell_limit'
+    ) => {
+      const y = series.priceToCoordinate(price);
+      if (y === null || y < 10 || y > plotBottom - 16) return;
+
+      const isBuy = side === 'buy_limit';
+      const accent = isBuy ? colors.ask : colors.bid;
+      const strength = Math.max(0.18, Math.min(1, size / maxWallSize));
+      const barW = Math.max(18, strength * wallMaxBarW);
+      const barH = isLargeWall ? 13 : 9;
+
+      // Subtle shaded liquidity bar anchored to right edge
+      ctx.fillStyle = hexToRgba(accent, isLargeWall ? 0.28 : 0.14);
+      ctx.fillRect(wallRightEdge - barW, y - barH / 2, barW, barH);
+
+      // Horizontal limit order line
+      ctx.strokeStyle = hexToRgba(accent, isLargeWall ? 0.88 : 0.45);
+      ctx.lineWidth = isLargeWall ? 1.5 : 1;
+      ctx.setLineDash(isLargeWall ? [] : [4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(rayStartX, y);
+      ctx.lineTo(wallRightEdge, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Pill label: BUY LIMIT · <lots> / SELL LIMIT · <lots>
+      const tag = `${isBuy ? 'BUY LIMIT' : 'SELL LIMIT'} · ${formatCompactVol(size)}`;
+      ctx.font = isLargeWall
+        ? '700 9px "JetBrains Mono", monospace'
+        : '500 8.5px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(tag).width;
+      const pillX = Math.max(8, wallRightEdge - tw - 10);
+      ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(11,17,32,0.88)';
+      ctx.fillRect(pillX - 3, y - 6.5, tw + 6, 13);
+      ctx.strokeStyle = hexToRgba(accent, isLargeWall ? 0.85 : 0.45);
+      ctx.lineWidth = 0.85;
+      ctx.strokeRect(pillX - 3, y - 6.5, tw + 6, 13);
+      ctx.fillStyle = accent;
+      ctx.fillText(tag, pillX, y + 3);
+    };
+
+    for (const b of topBids) {
+      drawLimitLevel(b.price, b.size, b.isLargeWall, 'buy_limit');
+    }
+    for (const a of topAsks) {
+      drawLimitLevel(a.price, a.size, a.isLargeWall, 'sell_limit');
+    }
+  }
+
+  // ─── 3c. CANDLE LOT ORDER CIRCLES (Per-Candle Buy/Sell Lot Bubbles) ───
+  if (views.candleBubbles && candleBubbles.quality !== 'unavailable' && candleBubbles.bubbles.length > 0) {
+    const scale = Math.max(0.5, Math.min(2.0, settings.bubbleScale || 1.0));
+    const minR = 6 * scale;
+    const maxR = 21 * scale;
+
+    for (const b of candleBubbles.bubbles) {
+      const cx = timeScale.timeToCoordinate(b.time as UTCTimestamp);
+      const cy = series.priceToCoordinate(b.price);
+      if (
+        cx === null ||
+        cy === null ||
+        cx < -maxR ||
+        cx > plotRight + maxR ||
+        cy < 6 ||
+        cy > plotBottom - 6
+      ) {
+        continue;
+      }
+
+      const r = minR + Math.sqrt(b.intensity) * (maxR - minR);
+      const isBuy = b.side === 'buy';
+      const accent = isBuy ? colors.ask : colors.bid;
+      const fillAlpha = 0.24 + b.intensity * 0.34;
+
+      // Soft outer halo for large lot orders
+      if (b.intensity >= 0.55) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 3, 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(accent, 0.14);
+        ctx.fill();
+      }
+
+      // Main circle fill + crisp border
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = hexToRgba(accent, fillAlpha);
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(accent, 0.92);
+      ctx.lineWidth = b.intensity >= 0.65 ? 1.8 : 1.25;
+      ctx.stroke();
+
+      // Lot size label centered inside the circle when readable
+      if (r >= 9.5) {
+        const volText = formatCompactVol(b.totalLots);
+        ctx.font =
+          r >= 14
+            ? '700 9.5px "JetBrains Mono", monospace'
+            : '600 8px "JetBrains Mono", monospace';
+        ctx.fillStyle = isLight ? '#0F172A' : '#F8FAFC';
+        ctx.textAlign = 'center';
+        ctx.fillText(volText, cx, cy + 3);
+        ctx.textAlign = 'left';
+      }
     }
   }
 

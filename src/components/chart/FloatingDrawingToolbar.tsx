@@ -27,6 +27,7 @@ interface FloatingDrawingToolbarProps {
   allLocked: boolean;
   templates: DrawingTemplate[];
   onUpdateStyle: (patch: Partial<DrawingStyle>) => void;
+  onUpdateLotSize?: (lot: number) => void;
   onToggleLock: () => void;
   onToggleVisible: () => void;
   onDuplicate: () => void;
@@ -86,6 +87,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
     allLocked,
     templates,
     onUpdateStyle,
+    onUpdateLotSize,
     onToggleLock,
     onToggleVisible,
     onDuplicate,
@@ -149,6 +151,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
 
     const isLocked = allLocked || drawing.locked;
     const showFill = supportsFill(drawing.type);
+    const isLimitOrder = drawing.type === 'buy_limit' || drawing.type === 'sell_limit';
     const toolLabel = TOOL_BY_ID[drawing.type]?.shortLabel ?? drawing.type;
 
     const handleSaveTpl = (e: React.FormEvent) => {
@@ -197,6 +200,26 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         <span className="hidden md:inline-block max-w-[78px] truncate px-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-sky-400">
           {toolLabel}
         </span>
+
+        {isLimitOrder && onUpdateLotSize && (
+          <label className="flex items-center gap-1 rounded border border-slate-700 bg-[#0B1120] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            <span className="text-slate-400">LOT</span>
+            <input
+              type="number"
+              min={0.01}
+              max={10000}
+              step={0.01}
+              disabled={isLocked}
+              aria-label="Order lot size"
+              value={drawing.positionConfig?.quantity ?? 0.1}
+              onChange={(e) => {
+                const v = Math.max(0.01, Number(e.target.value) || 0.01);
+                onUpdateLotSize(Number(v.toFixed(2)));
+              }}
+              className="w-12 bg-transparent text-right text-slate-100 focus:outline-none"
+            />
+          </label>
+        )}
 
         <div className="hidden md:block h-4 w-px bg-slate-800 mx-0.5" />
 

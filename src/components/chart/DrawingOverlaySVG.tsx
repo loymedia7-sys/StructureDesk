@@ -1015,25 +1015,36 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
 
         case 'horizontal_line':
         case 'horizontal_ray':
+        case 'buy_limit':
+        case 'sell_limit':
         case 'entry_price':
         case 'stop_loss':
         case 'take_profit': {
+          const isLimitOrder = drawing.type === 'buy_limit' || drawing.type === 'sell_limit';
           const isRay =
             drawing.type === 'horizontal_ray' ||
+            isLimitOrder ||
             drawing.type === 'entry_price' ||
             drawing.type === 'stop_loss' ||
             drawing.type === 'take_profit';
           const x1 = isRay && !style.extendLeft ? p0.x : 0;
           const x2 = plotRight;
-          const tagText =
+          const lotQty = drawing.positionConfig?.quantity ?? 0.1;
+          const lotText = `${lotQty.toFixed(2)} LOT`;
+          const baseTag =
             drawing.text ||
-            (drawing.type === 'entry_price'
+            (drawing.type === 'buy_limit'
+              ? 'BUY LIMIT'
+              : drawing.type === 'sell_limit'
+              ? 'SELL LIMIT'
+              : drawing.type === 'entry_price'
               ? 'ENTRY'
               : drawing.type === 'stop_loss'
               ? 'SL'
               : drawing.type === 'take_profit'
               ? 'TP'
               : '');
+          const tagText = isLimitOrder ? `${baseTag} · ${lotText}` : baseTag;
           const priceStr = formatPrice(drawing.anchors[0].price);
 
           shapeContent = (
@@ -1044,7 +1055,7 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 x2={x2}
                 y2={p0.y}
                 stroke="transparent"
-                strokeWidth={14}
+                strokeWidth={18}
                 className={hitPointerClass}
                 {...commonBodyHandlers}
               />
@@ -1059,24 +1070,28 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 className="pointer-events-none"
               />
               {style.showLabels && tagText && (
-                <g className="pointer-events-none">
+                <g
+                  className={isLimitOrder ? hitPointerClass : 'pointer-events-none'}
+                  {...(isLimitOrder ? commonBodyHandlers : {})}
+                >
                   <rect
                     x={Math.max(8, x1 + 6)}
-                    y={p0.y - 19}
-                    width={Math.max(46, tagText.length * 7.2 + 12)}
-                    height={16}
+                    y={isLimitOrder ? p0.y - 10 : p0.y - 19}
+                    width={Math.max(54, tagText.length * 6.9 + 14)}
+                    height={isLimitOrder ? 20 : 16}
                     rx={3}
-                    fill={pillBg}
+                    fill={isLimitOrder ? style.fillColor : pillBg}
+                    fillOpacity={isLimitOrder ? 0.94 : 1}
                     stroke={style.color}
-                    strokeWidth={0.8}
+                    strokeWidth={isLimitOrder ? 1.2 : 0.8}
                   />
                   <text
-                    x={Math.max(14, x1 + 12)}
-                    y={p0.y - 8}
-                    fill={style.color}
+                    x={Math.max(14, x1 + 13)}
+                    y={isLimitOrder ? p0.y + 3.5 : p0.y - 8}
+                    fill={isLimitOrder ? '#F8FAFC' : style.color}
                     fontSize={10}
-                    fontWeight={600}
-                    className="font-mono"
+                    fontWeight={700}
+                    className="pointer-events-none select-none font-mono"
                   >
                     {tagText}
                   </text>

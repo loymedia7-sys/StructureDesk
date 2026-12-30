@@ -27,6 +27,8 @@ export type CVDSessionReset = 'none' | 'daily_utc' | 'london' | 'new_york';
 export interface OrderFlowViews {
   candlestick: boolean;
   footprint: boolean;
+  candleBubbles: boolean;
+  limitOrders: boolean;
   volumeProfile: boolean;
   cvd: boolean;
   dom: boolean;
@@ -41,6 +43,9 @@ export interface OrderFlowSettings {
   imbalancePercent: number; // e.g. 300 means >= 300% (3x) diagonal ratio
   minImbalanceVolume: number; // minimum volume filter to avoid tiny-lot noise
   stackedImbalanceCount: number; // consecutive rows to flag stacked imbalance (default 3)
+  bubbleMinSize: number; // minimum lot/volume size to show a candle lot circle
+  bubbleScale: number; // circle size multiplier (0.5 - 2.0)
+  limitWallLevels: number; // top N resting Buy Limit / Sell Limit book walls drawn on chart
   volumeProfileMode: VolumeProfileMode;
   valueAreaPercent: number; // default 70
   volumeProfileBins: number; // number of horizontal rows (default 32)
@@ -50,7 +55,7 @@ export interface OrderFlowSettings {
   cvdSessionReset: CVDSessionReset;
   largeLiquidityMultiplier: number; // e.g. 2.5x average book size
   dataSource: OrderFlowDataSourcePreference;
-  allowOhlcvEstimates: boolean; // transparent opt-in for OHLCV-estimated Volume Profile / CVD when trade feed absent
+  allowOhlcvEstimates: boolean; // transparent opt-in for OHLCV-estimated Volume Profile / CVD / Bubbles when trade feed absent
   colors: {
     bid: string;
     ask: string;
@@ -266,4 +271,25 @@ export interface OrderFlowApiResponse {
     spread: number;
     provider: string;
   } | null;
+}
+
+export interface CandleLotBubble {
+  id: string;
+  time: number; // Candle open time in Unix seconds
+  price: number; // VWAP / dominant execution price inside candle
+  side: 'buy' | 'sell'; // Dominant aggressive order flow side
+  buyLots: number;
+  sellLots: number;
+  totalLots: number;
+  deltaLots: number;
+  intensity: number; // 0..1 normalized size vs visible max
+  quality: OrderFlowDataQuality;
+}
+
+export interface CandleLotBubblesResult {
+  quality: OrderFlowDataQuality;
+  provider: string;
+  unavailableReason?: string;
+  bubbles: CandleLotBubble[];
+  maxLots: number;
 }
