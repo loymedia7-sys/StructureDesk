@@ -175,6 +175,12 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           title="Drag toolbar"
           onPointerDown={(e) => {
             e.preventDefault();
+            e.stopPropagation();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
             dragStartRef.current = {
               pointerX: e.clientX,
               pointerY: e.clientY,
@@ -182,7 +188,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
               originY: offset.y,
             };
           }}
-          className="hidden sm:flex cursor-grab active:cursor-grabbing items-center px-0.5 text-slate-500 hover:text-slate-300"
+          className="flex touch-none cursor-grab active:cursor-grabbing items-center px-0.5 text-slate-500 hover:text-slate-300"
         >
           <GripVertical className="h-3.5 w-3.5" />
         </div>

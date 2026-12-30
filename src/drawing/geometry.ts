@@ -70,8 +70,78 @@ export function snapToCandleOHLC(
 }
 
 /**
- * Extrapolate screen X for timestamps outside the currently rendered bars
- * using two known visible candles so drawings stay smoothly anchored while panning/zooming.
+ * Compute median pixel spacing per bar across visible adjacent non-gap candles.
+ * Ignoring weekend/holiday gaps prevents massive horizontal jump distortion on FX & Gold charts.
+ */
+function computeLocalPxPerBar(
+  candles: Candle[],
+  intervalSec: number,
+  timeToX: (t: number) => number | null
+): {
+  pxPerBar: number;
+  anchors: Array<{ index: number; time: number; x: number }>;
+} | null {
+  if (candles.length < 2 || intervalSec <= 0) return null;
+
+  const anchors: Array<{ index: number; time: number; x: number }> = [];
+  const maxSamples = 120;
+  const step = Math.max(1, Math.floor(candles.length / maxSamples));
+
+  for (let i = 0; i < candles.length; i += step) {
+    const c = candles[i];
+    const x = timeToX(c.time);
+    if (x !== null && Number.isFinite(x)) {
+      anchors.push({ index: i, time: c.time, x });
+    }
+  }
+  const tailIdx = candles.length - 1;
+  if (anchors.length === 0 || anchors[anchors.length - 1].index !== tailIdx) {
+    const tail = candles[tailIdx];
+    const tailX = timeToX(tail.time);
+    if (tailX !== null && Number.isFinite(tailX)) {
+      anchors.push({ index: tailIdx, time: tail.time, x: tailX });
+    }
+  }
+
+  if (anchors.length < 2) return null;
+
+  // Measure spacing from consecutive candles directly (gap-free!)
+  const spacings: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const dt = candles[i].time - candles[i - 1].time;
+    if (dt <= 0 || dt > intervalSec * 2.5) continue;
+    const x1 = timeToX(candles[i - 1].time);
+    const x2 = timeToX(candles[i].time);
+    if (x1 !== null && x2 !== null && Number.isFinite(x1) && Number.isFinite(x2) && x2 > x1) {
+      spacings.push((x2 - x1) / (dt / intervalSec));
+      if (spacings.length >= 40) break;
+    }
+  }
+
+  let pxPerBar = 0;
+  if (spacings.length > 0) {
+    spacings.sort((a, b) => a - b);
+    pxPerBar = spacings[Math.floor(spacings.length / 2)];
+  } else {
+    const first = anchors[0];
+    const last = anchors[anchors.length - 1];
+    const indexSpan = last.index - first.index;
+    if (indexSpan > 0 && last.x > first.x) {
+      pxPerBar = (last.x - first.x) / indexSpan;
+    } else if (last.time > first.time && last.x > first.x) {
+      pxPerBar = ((last.x - first.x) / (last.time - first.time)) * intervalSec;
+    }
+  }
+
+  if (!Number.isFinite(pxPerBar) || pxPerBar <= 0) return null;
+  return { pxPerBar, anchors };
+}
+
+/**
+ * Project any Unix timestamp smoothly to screen X using:
+ * 1. Exact Lightweight Charts coordinate on candle timestamps,
+ * 2. Piecewise-linear interpolation between bracketing candles (smooth sub-bar & gap-safe),
+ * 3. Gap-free local bar spacing extrapolation beyond the first/last bar.
  */
 export function projectTimeToXWithExtrapolation(
   time: number,
@@ -85,41 +155,70 @@ export function projectTimeToXWithExtrapolation(
   }
   if (candles.length < 2 || intervalSec <= 0) return null;
 
-  // Find two candles that have valid screen coordinates to compute px-per-second slope
-  let firstAnchor: { time: number; x: number } | null = null;
-  let lastAnchor: { time: number; x: number } | null = null;
-
-  const step = Math.max(1, Math.floor(candles.length / 40));
-  for (let i = 0; i < candles.length; i += step) {
-    const c = candles[i];
-    const x = timeToX(c.time);
-    if (x !== null && Number.isFinite(x)) {
-      if (!firstAnchor) firstAnchor = { time: c.time, x };
-      lastAnchor = { time: c.time, x };
+  // Binary search for first candle with c.time >= time
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time < time) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
   }
-  // Always check last candle too
-  const tail = candles[candles.length - 1];
-  const tailX = timeToX(tail.time);
-  if (tailX !== null && Number.isFinite(tailX)) {
-    if (!firstAnchor) firstAnchor = { time: tail.time, x: tailX };
-    lastAnchor = { time: tail.time, x: tailX };
+
+  // Case A: timestamp falls strictly between two candles -> piecewise-linear interpolation
+  if (lo > 0 && lo < candles.length) {
+    const cPrev = candles[lo - 1];
+    const cNext = candles[lo];
+    const xPrev = timeToX(cPrev.time);
+    const xNext = timeToX(cNext.time);
+    const dt = cNext.time - cPrev.time;
+    if (
+      dt > 0 &&
+      xPrev !== null &&
+      xNext !== null &&
+      Number.isFinite(xPrev) &&
+      Number.isFinite(xNext)
+    ) {
+      const frac = (time - cPrev.time) / dt;
+      return xPrev + frac * (xNext - xPrev);
+    }
   }
 
-  if (!firstAnchor || !lastAnchor || firstAnchor.time === lastAnchor.time) {
-    return null;
+  const metrics = computeLocalPxPerBar(candles, intervalSec, timeToX);
+  if (!metrics) return null;
+  const { pxPerBar, anchors } = metrics;
+
+  // Case B: timestamp is beyond the latest candle (right whitespace)
+  if (lo >= candles.length) {
+    const ref = anchors[anchors.length - 1];
+    return ref.x + ((time - ref.time) / intervalSec) * pxPerBar;
   }
 
-  // Estimate bar spacing using bar index ratio (handles weekend gaps better than pure raw seconds)
-  const pxPerSec =
-    (lastAnchor.x - firstAnchor.x) / (lastAnchor.time - firstAnchor.time);
-  if (!Number.isFinite(pxPerSec) || pxPerSec === 0) return null;
+  // Case C: timestamp is before the earliest candle (left whitespace)
+  if (lo === 0) {
+    const ref = anchors[0];
+    return ref.x + ((time - ref.time) / intervalSec) * pxPerBar;
+  }
 
-  return lastAnchor.x + (time - lastAnchor.time) * pxPerSec;
+  // Case D: inside dataset but one bracketing candle was offscreen -> interpolate between visible anchors
+  for (let i = 1; i < anchors.length; i++) {
+    const aPrev = anchors[i - 1];
+    const aNext = anchors[i];
+    if (time >= aPrev.time && time <= aNext.time && aNext.time > aPrev.time) {
+      const frac = (time - aPrev.time) / (aNext.time - aPrev.time);
+      return aPrev.x + frac * (aNext.x - aPrev.x);
+    }
+  }
+
+  const ref = time >= anchors[anchors.length - 1].time ? anchors[anchors.length - 1] : anchors[0];
+  return ref.x + ((time - ref.time) / intervalSec) * pxPerBar;
 }
 
 /**
- * Unproject screen X to Unix timestamp even when pointer is to the right of the latest candle.
+ * Unproject screen X smoothly to a continuous Unix timestamp (sub-bar smooth, gap-safe,
+ * and seamlessly extrapolating into right/left whitespace without discrete bar freezing).
  */
 export function unprojectXToTimeWithExtrapolation(
   x: number,
@@ -128,41 +227,66 @@ export function unprojectXToTimeWithExtrapolation(
   xToTime: (px: number) => number | null,
   timeToX: (t: number) => number | null
 ): number | null {
+  if (!Number.isFinite(x)) return null;
+
+  if (candles.length >= 2 && intervalSec > 0) {
+    // Collect candles that currently have finite coordinates and binary-search by X
+    const projected: Array<{ time: number; x: number }> = [];
+    for (let i = 0; i < candles.length; i++) {
+      const cx = timeToX(candles[i].time);
+      if (cx !== null && Number.isFinite(cx)) {
+        projected.push({ time: candles[i].time, x: cx });
+      }
+    }
+
+    if (projected.length >= 2) {
+      const first = projected[0];
+      const last = projected[projected.length - 1];
+
+      // Inside candle X-span -> binary search bracketing bars for smooth sub-bar interpolation
+      if (x >= first.x && x <= last.x) {
+        let lo = 0;
+        let hi = projected.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (projected[mid].x < x) {
+            lo = mid + 1;
+          } else {
+            hi = mid;
+          }
+        }
+        const right = projected[lo];
+        if (Math.abs(right.x - x) < 1e-6 || lo === 0) {
+          return right.time;
+        }
+        const left = projected[lo - 1];
+        const dx = right.x - left.x;
+        if (dx > 0) {
+          const frac = (x - left.x) / dx;
+          return Math.round(left.time + frac * (right.time - left.time));
+        }
+        return right.time;
+      }
+
+      // Outside candle X-span -> extrapolate cleanly using gap-free median bar spacing
+      const metrics = computeLocalPxPerBar(candles, intervalSec, timeToX);
+      if (metrics) {
+        const { pxPerBar } = metrics;
+        if (x > last.x) {
+          const barsDelta = (x - last.x) / pxPerBar;
+          return Math.round(last.time + barsDelta * intervalSec);
+        }
+        const barsDelta = (x - first.x) / pxPerBar;
+        return Math.round(first.time + barsDelta * intervalSec);
+      }
+    }
+  }
+
   const direct = xToTime(x);
   if (direct !== null && Number.isFinite(direct)) {
     return direct;
   }
-  if (candles.length < 2 || intervalSec <= 0) return null;
-
-  let firstAnchor: { time: number; x: number } | null = null;
-  let lastAnchor: { time: number; x: number } | null = null;
-  const step = Math.max(1, Math.floor(candles.length / 30));
-  for (let i = 0; i < candles.length; i += step) {
-    const c = candles[i];
-    const cx = timeToX(c.time);
-    if (cx !== null && Number.isFinite(cx)) {
-      if (!firstAnchor) firstAnchor = { time: c.time, x: cx };
-      lastAnchor = { time: c.time, x: cx };
-    }
-  }
-  const tail = candles[candles.length - 1];
-  const tailX = timeToX(tail.time);
-  if (tailX !== null && Number.isFinite(tailX)) {
-    if (!firstAnchor) firstAnchor = { time: tail.time, x: tailX };
-    lastAnchor = { time: tail.time, x: tailX };
-  }
-
-  if (!firstAnchor || !lastAnchor || firstAnchor.x === lastAnchor.x) {
-    return null;
-  }
-
-  const secPerPx =
-    (lastAnchor.time - firstAnchor.time) / (lastAnchor.x - firstAnchor.x);
-  if (!Number.isFinite(secPerPx)) return null;
-
-  const stepSec = Math.max(1, intervalSec);
-  const deltaBars = Math.round(((x - lastAnchor.x) * secPerPx) / stepSec);
-  return lastAnchor.time + deltaBars * stepSec;
+  return null;
 }
 
 export function projectPoint(

@@ -59,6 +59,52 @@ test('projectTimeToXWithExtrapolation and unprojectXToTimeWithExtrapolation hand
   assert.equal(backTime, 1700001200);
 });
 
+test('sub-bar interpolation and weekend-gap extrapolation stay pixel-smooth without jumping', () => {
+  // Friday bars (300s apart) followed by a 48h weekend gap, then Monday bars (300s apart)
+  const fridayClose = 1700000600;
+  const mondayOpen = fridayClose + 48 * 3600;
+  const gapCandles: Candle[] = [
+    { time: 1700000000, open: 2630, high: 2635, low: 2628, close: 2634, volume: 100 },
+    { time: 1700000300, open: 2634, high: 2640, low: 2632, close: 2638, volume: 120 },
+    { time: fridayClose, open: 2638, high: 2642, low: 2636, close: 2639, volume: 110 },
+    { time: mondayOpen, open: 2640, high: 2645, low: 2638, close: 2644, volume: 130 },
+    { time: mondayOpen + 300, open: 2644, high: 2648, low: 2641, close: 2647, volume: 115 },
+  ];
+  // Uniform 20px per bar spacing on screen (even across the weekend gap, just like Lightweight Charts)
+  const map = new Map<number, number>([
+    [1700000000, 100],
+    [1700000300, 120],
+    [fridayClose, 140],
+    [mondayOpen, 160],
+    [mondayOpen + 300, 180],
+  ]);
+  const timeToX = (t: number) => map.get(t) ?? null;
+  const xToTime = (x: number) => {
+    for (const [k, v] of map.entries()) {
+      if (v === x) return k;
+    }
+    return null;
+  };
+
+  // Sub-bar drag to x = 110 (halfway between bar 0 and bar 1) must unproject & project back to x = 110
+  const midTime = unprojectXToTimeWithExtrapolation(110, gapCandles, 300, xToTime, timeToX);
+  assert.equal(midTime, 1700000150);
+  const midX = projectTimeToXWithExtrapolation(midTime!, gapCandles, 300, timeToX);
+  assert.equal(midX, 110);
+
+  // Dragging across the weekend gap (x = 150, halfway between Friday close x=140 and Monday open x=160)
+  const gapTime = unprojectXToTimeWithExtrapolation(150, gapCandles, 300, xToTime, timeToX);
+  assert.ok(gapTime !== null && gapTime > fridayClose && gapTime < mondayOpen);
+  const gapX = projectTimeToXWithExtrapolation(gapTime!, gapCandles, 300, timeToX);
+  assert.ok(gapX !== null && Math.abs(gapX - 150) < 0.01);
+
+  // Dragging 1 bar into future whitespace (x = 200) must use local 20px/bar spacing (NOT corrupted by 48h gap!)
+  const futureTime = unprojectXToTimeWithExtrapolation(200, gapCandles, 300, xToTime, timeToX);
+  assert.equal(futureTime, mondayOpen + 600);
+  const futureX = projectTimeToXWithExtrapolation(futureTime!, gapCandles, 300, timeToX);
+  assert.equal(futureX, 200);
+});
+
 test('computePositionMetrics calculates accurate Long and Short R:R and P&L', () => {
   const longAnchors = buildInitialPositionAnchors({
     direction: 'long',

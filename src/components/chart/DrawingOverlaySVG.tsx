@@ -75,8 +75,12 @@ interface DrawingOverlaySVGProps {
 interface ActiveDragState {
   mode: 'move' | 'anchor' | 'rect-corner' | 'brush-scale';
   drawingId: string;
+  pointerId: number;
+  captureEl: Element | null;
   anchorIndex?: number;
+  startPointerPixel: PixelPoint;
   startChartPoint: ChartPoint;
+  originalAnchorPixels: PixelPoint[];
   fixedCorner?: ChartPoint;
   oldDragCorner?: ChartPoint;
   originalDrawing: ChartDrawing;
@@ -295,62 +299,131 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
       return () => window.removeEventListener('keydown', handleKey);
     }, [finalizeDraft]);
 
+    // Keep drag callbacks in refs so live candle ticks never tear down active window drag listeners
+    const pixelToChartPointRef = useRef(pixelToChartPoint);
+    const magnetEnabledRef = useRef(magnetEnabled);
+    const onUpdateDrawingLiveRef = useRef(onUpdateDrawingLive);
+    const onCommitDrawingLiveRef = useRef(onCommitDrawingLive);
+
+    pixelToChartPointRef.current = pixelToChartPoint;
+    magnetEnabledRef.current = magnetEnabled;
+    onUpdateDrawingLiveRef.current = onUpdateDrawingLive;
+    onCommitDrawingLiveRef.current = onCommitDrawingLive;
+
     // Global window pointer move/up for smooth 60fps dragging of existing drawings / handles
     useEffect(() => {
       const handleWindowMove = (e: PointerEvent) => {
         const drag = dragRef.current;
-        if (!drag) return;
+        if (!drag || e.pointerId !== drag.pointerId) return;
+
+        e.preventDefault();
 
         const px = getLocalPixel(e.clientX, e.clientY);
         if (!px) return;
+
+        const dx = px.x - drag.startPointerPixel.x;
+        const dy = px.y - drag.startPointerPixel.y;
+        if (Math.hypot(dx, dy) > 2) {
+          drag.moved = true;
+          if (longPressTimerRef.current) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        }
+
+        const toChart = pixelToChartPointRef.current;
         const useMagnet =
-          (drag.mode === 'anchor' || drag.mode === 'rect-corner') && magnetEnabled;
-        const pt = pixelToChartPoint(px, useMagnet);
-        if (!pt) return;
+          (drag.mode === 'anchor' || drag.mode === 'rect-corner') && magnetEnabledRef.current;
 
         let nextDrawing: ChartDrawing;
         if (drag.mode === 'move') {
-          const dt = pt.time - drag.startChartPoint.time;
-          const dp = pt.price - drag.startChartPoint.price;
-          if (Math.abs(dt) > 0 || Math.abs(dp) > 0) drag.moved = true;
-          nextDrawing = translateDrawing(drag.originalDrawing, dt, dp);
-        } else if (drag.mode === 'rect-corner') {
-          drag.moved = true;
-          nextDrawing = updateRectCornerAnchor(drag.originalDrawing, drag.anchorIndex ?? 0, pt);
-        } else if (drag.mode === 'brush-scale' && drag.fixedCorner && drag.oldDragCorner) {
-          drag.moved = true;
-          nextDrawing = scaleDrawingAnchors(
-            drag.originalDrawing,
-            drag.fixedCorner,
-            drag.oldDragCorner,
-            pt
-          );
+          // Translate every anchor 1:1 in screen pixel space so moving across weekend gaps
+          // and between candles stays silky-smooth and locked under the cursor.
+          if (drag.originalAnchorPixels.length === drag.originalDrawing.anchors.length) {
+            const shiftedAnchors: ChartPoint[] = [];
+            let allValid = true;
+            for (let i = 0; i < drag.originalAnchorPixels.length; i++) {
+              const origPx = drag.originalAnchorPixels[i];
+              const shifted = toChart({ x: origPx.x + dx, y: origPx.y + dy }, false);
+              if (!shifted) {
+                allValid = false;
+                break;
+              }
+              shiftedAnchors.push(shifted);
+            }
+            if (allValid) {
+              nextDrawing = {
+                ...drag.originalDrawing,
+                anchors: shiftedAnchors,
+                updatedAt: Date.now(),
+              };
+            } else {
+              const pt = toChart(px, false);
+              if (!pt) return;
+              nextDrawing = translateDrawing(
+                drag.originalDrawing,
+                pt.time - drag.startChartPoint.time,
+                pt.price - drag.startChartPoint.price
+              );
+            }
+          } else {
+            const pt = toChart(px, false);
+            if (!pt) return;
+            nextDrawing = translateDrawing(
+              drag.originalDrawing,
+              pt.time - drag.startChartPoint.time,
+              pt.price - drag.startChartPoint.price
+            );
+          }
         } else {
-          drag.moved = true;
-          nextDrawing = updateDrawingAnchor(drag.originalDrawing, drag.anchorIndex ?? 0, pt);
+          const pt = toChart(px, useMagnet);
+          if (!pt) return;
+          if (drag.mode === 'rect-corner') {
+            drag.moved = true;
+            nextDrawing = updateRectCornerAnchor(drag.originalDrawing, drag.anchorIndex ?? 0, pt);
+          } else if (drag.mode === 'brush-scale' && drag.fixedCorner && drag.oldDragCorner) {
+            drag.moved = true;
+            nextDrawing = scaleDrawingAnchors(
+              drag.originalDrawing,
+              drag.fixedCorner,
+              drag.oldDragCorner,
+              pt
+            );
+          } else {
+            drag.moved = true;
+            nextDrawing = updateDrawingAnchor(drag.originalDrawing, drag.anchorIndex ?? 0, pt);
+          }
         }
 
         drag.latestDrawing = nextDrawing;
         cancelAnimationFrame(rafPreviewRef.current);
         rafPreviewRef.current = requestAnimationFrame(() => {
-          onUpdateDrawingLive(nextDrawing);
+          onUpdateDrawingLiveRef.current(nextDrawing);
         });
       };
 
-      const handleWindowUp = () => {
+      const handleWindowUp = (e: PointerEvent) => {
         if (longPressTimerRef.current) {
           window.clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
         }
         const drag = dragRef.current;
-        if (!drag) return;
+        if (!drag || e.pointerId !== drag.pointerId) return;
         dragRef.current = null;
+        cancelAnimationFrame(rafPreviewRef.current);
+        if (drag.captureEl) {
+          try {
+            drag.captureEl.releasePointerCapture(drag.pointerId);
+          } catch {
+            // ignore if already released
+          }
+        }
         if (drag.moved) {
-          onCommitDrawingLive(drag.latestDrawing);
+          onCommitDrawingLiveRef.current(drag.latestDrawing);
         }
       };
 
-      window.addEventListener('pointermove', handleWindowMove);
+      window.addEventListener('pointermove', handleWindowMove, { passive: false });
       window.addEventListener('pointerup', handleWindowUp);
       window.addEventListener('pointercancel', handleWindowUp);
       return () => {
@@ -358,7 +431,7 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
         window.removeEventListener('pointerup', handleWindowUp);
         window.removeEventListener('pointercancel', handleWindowUp);
       };
-    }, [getLocalPixel, pixelToChartPoint, magnetEnabled, onUpdateDrawingLive, onCommitDrawingLive]);
+    }, [getLocalPixel]);
 
     const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
       setContextMenu(null);
@@ -580,6 +653,16 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
       }
     };
 
+    const capturePointerSafe = (el: Element | null, pointerId: number): Element | null => {
+      if (!el) return null;
+      try {
+        el.setPointerCapture(pointerId);
+        return el;
+      } catch {
+        return null;
+      }
+    };
+
     const startDrawingBodyDrag = (
       e: React.PointerEvent<SVGElement>,
       drawing: ChartDrawing
@@ -591,8 +674,10 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
         onSelectDrawing(drawing.id);
         return;
       }
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
 
       if (isEraser) {
+        e.preventDefault();
         if (!allLocked && !drawing.locked) {
           onDeleteDrawing(drawing.id);
         }
@@ -600,9 +685,10 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
       }
       if (isDrawingMode) return;
 
+      e.preventDefault();
       onSelectDrawing(drawing.id);
 
-      // Touch long-press opens drawing settings
+      // Touch long-press opens drawing settings (canceled automatically if pointer moves > 2px)
       if (e.pointerType === 'touch') {
         if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = window.setTimeout(() => {
@@ -617,10 +703,20 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
       const pt = pixelToChartPoint(px, false);
       if (!pt) return;
 
+      const projectedAnchors = drawing.anchors.map((a) => projectPoint(a, projector));
+      const originalAnchorPixels = projectedAnchors.every((p) => p !== null)
+        ? (projectedAnchors as PixelPoint[])
+        : [];
+      const captureEl = capturePointerSafe(e.currentTarget, e.pointerId);
+
       dragRef.current = {
         mode: 'move',
         drawingId: drawing.id,
+        pointerId: e.pointerId,
+        captureEl,
+        startPointerPixel: px,
         startChartPoint: pt,
+        originalAnchorPixels,
         originalDrawing: drawing,
         latestDrawing: drawing,
         moved: false,
@@ -652,19 +748,27 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
     ) => {
       e.stopPropagation();
       setContextMenu(null);
-      if (isDrawingMode || isEraser) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (isEraser) return;
       if (allLocked || drawing.locked) return;
 
+      e.preventDefault();
       const px = getLocalPixel(e.clientX, e.clientY);
       if (!px) return;
       const pt = pixelToChartPoint(px, magnetEnabled);
       if (!pt) return;
 
+      const captureEl = capturePointerSafe(e.currentTarget, e.pointerId);
+
       dragRef.current = {
         mode,
         drawingId: drawing.id,
+        pointerId: e.pointerId,
+        captureEl,
         anchorIndex,
+        startPointerPixel: px,
         startChartPoint: pt,
+        originalAnchorPixels: [],
         originalDrawing: drawing,
         latestDrawing: drawing,
         moved: false,
@@ -679,18 +783,26 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
     ) => {
       e.stopPropagation();
       setContextMenu(null);
-      if (isDrawingMode || isEraser) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (isEraser) return;
       if (allLocked || drawing.locked) return;
 
+      e.preventDefault();
       const px = getLocalPixel(e.clientX, e.clientY);
       if (!px) return;
       const pt = pixelToChartPoint(px, false);
       if (!pt) return;
 
+      const captureEl = capturePointerSafe(e.currentTarget, e.pointerId);
+
       dragRef.current = {
         mode: 'brush-scale',
         drawingId: drawing.id,
+        pointerId: e.pointerId,
+        captureEl,
+        startPointerPixel: px,
         startChartPoint: pt,
+        originalAnchorPixels: [],
         fixedCorner,
         oldDragCorner: dragCorner,
         originalDrawing: drawing,
@@ -769,16 +881,19 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
         isPreview || isDrawingMode
           ? 'pointer-events-none'
           : isEraser
-          ? 'pointer-events-auto cursor-pointer'
+          ? 'pointer-events-auto cursor-pointer touch-none'
           : allLocked || drawing.locked
-          ? 'pointer-events-auto cursor-pointer'
-          : 'pointer-events-auto cursor-move';
+          ? 'pointer-events-auto cursor-pointer touch-none'
+          : 'pointer-events-auto cursor-move touch-none';
 
       const commonBodyHandlers = isPreview
         ? {}
         : {
             onPointerDown: (e: React.PointerEvent<SVGElement>) =>
               startDrawingBodyDrag(e, drawing),
+            onMouseDown: (e: React.MouseEvent<SVGElement>) => {
+              if (!isDrawingMode) e.stopPropagation();
+            },
             onContextMenu: (e: React.MouseEvent<SVGElement>) =>
               handleDrawingContextMenu(e, drawing),
             onDoubleClick: (e: React.MouseEvent<SVGElement>) => {
@@ -1448,9 +1563,23 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 stroke={style.color}
                 strokeWidth={style.lineWidth}
                 strokeDasharray={dash}
+                pointerEvents={isPreview || isDrawingMode ? 'none' : 'all'}
                 className={hitPointerClass}
                 {...commonBodyHandlers}
               />
+              {!isPreview && !isDrawingMode && (
+                <rect
+                  x={leftEdge}
+                  y={y}
+                  width={Math.max(4, rightEdge - leftEdge)}
+                  height={rh}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className={hitPointerClass}
+                  {...commonBodyHandlers}
+                />
+              )}
               {style.showLabels && drawing.text && (
                 <text
                   x={leftEdge + 6}
@@ -1488,16 +1617,29 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
           const corners = computeRotatedRectCorners(p0, p1, p2);
           const poly = corners.map((c) => `${c.x},${c.y}`).join(' ');
           shapeContent = (
-            <polygon
-              points={poly}
-              fill={style.fillColor}
-              fillOpacity={style.fillOpacity}
-              stroke={style.color}
-              strokeWidth={style.lineWidth}
-              strokeDasharray={dash}
-              className={hitPointerClass}
-              {...commonBodyHandlers}
-            />
+            <>
+              <polygon
+                points={poly}
+                fill={style.fillColor}
+                fillOpacity={style.fillOpacity}
+                stroke={style.color}
+                strokeWidth={style.lineWidth}
+                strokeDasharray={dash}
+                pointerEvents={isPreview || isDrawingMode ? 'none' : 'all'}
+                className={hitPointerClass}
+                {...commonBodyHandlers}
+              />
+              {!isPreview && !isDrawingMode && (
+                <polygon
+                  points={poly}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className={hitPointerClass}
+                  {...commonBodyHandlers}
+                />
+              )}
+            </>
           );
           break;
         }
@@ -1515,9 +1657,22 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 stroke={style.color}
                 strokeWidth={style.lineWidth}
                 strokeDasharray={dash}
+                pointerEvents={isPreview || isDrawingMode ? 'none' : 'all'}
                 className={hitPointerClass}
                 {...commonBodyHandlers}
               />
+              {!isPreview && !isDrawingMode && (
+                <circle
+                  cx={p0.x}
+                  cy={p0.y}
+                  r={r}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className={hitPointerClass}
+                  {...commonBodyHandlers}
+                />
+              )}
               {(isSelected || isPreview) && (
                 <>
                   <line
@@ -1551,19 +1706,35 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
           const rx = Math.max(4, Math.abs(p1.x - p0.x) / 2);
           const ry = Math.max(4, Math.abs(p1.y - p0.y) / 2);
           shapeContent = (
-            <ellipse
-              cx={cx}
-              cy={cy}
-              rx={rx}
-              ry={ry}
-              fill={style.fillColor}
-              fillOpacity={style.fillOpacity}
-              stroke={style.color}
-              strokeWidth={style.lineWidth}
-              strokeDasharray={dash}
-              className={hitPointerClass}
-              {...commonBodyHandlers}
-            />
+            <>
+              <ellipse
+                cx={cx}
+                cy={cy}
+                rx={rx}
+                ry={ry}
+                fill={style.fillColor}
+                fillOpacity={style.fillOpacity}
+                stroke={style.color}
+                strokeWidth={style.lineWidth}
+                strokeDasharray={dash}
+                pointerEvents={isPreview || isDrawingMode ? 'none' : 'all'}
+                className={hitPointerClass}
+                {...commonBodyHandlers}
+              />
+              {!isPreview && !isDrawingMode && (
+                <ellipse
+                  cx={cx}
+                  cy={cy}
+                  rx={rx}
+                  ry={ry}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className={hitPointerClass}
+                  {...commonBodyHandlers}
+                />
+              )}
+            </>
           );
           break;
         }
@@ -1586,16 +1757,29 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
           }
           const poly = `${p0.x},${p0.y} ${p1.x},${p1.y} ${p2.x},${p2.y}`;
           shapeContent = (
-            <polygon
-              points={poly}
-              fill={style.fillColor}
-              fillOpacity={style.fillOpacity}
-              stroke={style.color}
-              strokeWidth={style.lineWidth}
-              strokeDasharray={dash}
-              className={hitPointerClass}
-              {...commonBodyHandlers}
-            />
+            <>
+              <polygon
+                points={poly}
+                fill={style.fillColor}
+                fillOpacity={style.fillOpacity}
+                stroke={style.color}
+                strokeWidth={style.lineWidth}
+                strokeDasharray={dash}
+                pointerEvents={isPreview || isDrawingMode ? 'none' : 'all'}
+                className={hitPointerClass}
+                {...commonBodyHandlers}
+              />
+              {!isPreview && !isDrawingMode && (
+                <polygon
+                  points={poly}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className={hitPointerClass}
+                  {...commonBodyHandlers}
+                />
+              )}
+            </>
           );
           break;
         }
@@ -1630,7 +1814,7 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 d={pathD}
                 fill="none"
                 stroke="transparent"
-                strokeWidth={14}
+                strokeWidth={18}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 className={hitPointerClass}
@@ -1665,21 +1849,21 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
             drawing.type === 'text' && isLight && style.color.toLowerCase() === '#e2e8f0'
               ? '#0F172A'
               : style.color;
+          const showVisibleBox =
+            drawing.type === 'note' || drawing.type === 'price_label' || isSelected;
           shapeContent = (
             <g className={hitPointerClass} {...commonBodyHandlers}>
-              {(drawing.type === 'note' || drawing.type === 'price_label' || isSelected) && (
-                <rect
-                  x={p0.x}
-                  y={p0.y - boxH / 2}
-                  width={boxW}
-                  height={boxH}
-                  rx={4}
-                  fill={style.fillColor}
-                  fillOpacity={Math.max(0.75, style.fillOpacity)}
-                  stroke={textFill}
-                  strokeWidth={1.2}
-                />
-              )}
+              <rect
+                x={p0.x}
+                y={p0.y - boxH / 2}
+                width={boxW}
+                height={boxH}
+                rx={4}
+                fill={showVisibleBox ? style.fillColor : 'transparent'}
+                fillOpacity={showVisibleBox ? Math.max(0.75, style.fillOpacity) : 1}
+                stroke={showVisibleBox ? textFill : 'transparent'}
+                strokeWidth={1.2}
+              />
               <text
                 x={p0.x + 9}
                 y={p0.y + style.fontSize * 0.35}
@@ -1687,7 +1871,7 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 fontSize={style.fontSize}
                 fontWeight={fontWeight}
                 fontStyle={fontStyleCss}
-                className="select-none font-mono"
+                className="pointer-events-none select-none font-mono"
               >
                 {label}
               </text>
@@ -1707,11 +1891,20 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 y1={p0.y}
                 x2={p1.x}
                 y2={p1.y}
+                stroke="transparent"
+                strokeWidth={18}
+                className={hitPointerClass}
+                {...commonBodyHandlers}
+              />
+              <line
+                x1={p0.x}
+                y1={p0.y}
+                x2={p1.x}
+                y2={p1.y}
                 stroke={style.color}
                 strokeWidth={style.lineWidth}
                 strokeDasharray={dash}
-                className={hitPointerClass}
-                {...commonBodyHandlers}
+                className="pointer-events-none"
               />
               <circle cx={p0.x} cy={p0.y} r={3} fill={style.color} className="pointer-events-none" />
               <g className={hitPointerClass} {...commonBodyHandlers}>
@@ -2111,10 +2304,11 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                   <circle
                     cx={pt.x}
                     cy={pt.y}
-                    r={12}
+                    r={14}
                     fill="transparent"
-                    className="pointer-events-auto cursor-grab active:cursor-grabbing"
+                    className="pointer-events-auto touch-none cursor-grab active:cursor-grabbing"
                     onPointerDown={(e) => startAnchorDrag(e, drawing, idx, 'anchor')}
+                    onMouseDown={(e) => e.stopPropagation()}
                   >
                     {handleLabels[idx] ? <title>{handleLabels[idx]}</title> : null}
                   </circle>
@@ -2144,10 +2338,11 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                 <circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={12}
+                  r={14}
                   fill="transparent"
-                  className="pointer-events-auto cursor-nwse-resize"
+                  className="pointer-events-auto touch-none cursor-nwse-resize"
                   onPointerDown={(e) => startAnchorDrag(e, drawing, cornerIdx, 'rect-corner')}
+                  onMouseDown={(e) => e.stopPropagation()}
                 />
                 <circle
                   cx={pt.x}
@@ -2181,12 +2376,13 @@ export const DrawingOverlaySVG: React.FC<DrawingOverlaySVGProps> = React.memo(
                     <circle
                       cx={c.px.x}
                       cy={c.px.y}
-                      r={12}
+                      r={14}
                       fill="transparent"
-                      className="pointer-events-auto cursor-nwse-resize"
+                      className="pointer-events-auto touch-none cursor-nwse-resize"
                       onPointerDown={(e) =>
                         startBrushScaleDrag(e, drawing, c.fixedChart, c.dragChart)
                       }
+                      onMouseDown={(e) => e.stopPropagation()}
                     />
                     <rect
                       x={c.px.x - 4}
