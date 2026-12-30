@@ -43,11 +43,17 @@ html.light .bg-\[\#030605\] {
 }
 
 html.light .bg-\[\#0B1120\],
-html.light .bg-\[\#0B1120\]\/95 {
+html.light .bg-\[\#0B1120\]\/95,
+html.light .bg-\[\#0B1120\]\/70,
+html.light .bg-\[\#0B1120\]\/50,
+html.light .bg-\[\#0A100D\],
+html.light .bg-\[\#101813\],
+html.light .bg-\[\#101813\]\/95 {
   background-color: #ffffff !important;
 }
 
-html.light .bg-\[\#0D1424\] {
+html.light .bg-\[\#0D1424\],
+html.light .bg-\[\#0D1424\]\/95 {
   background-color: #f8fafc !important;
 }
 
@@ -150,6 +156,8 @@ html.light .bg-sky-400 {
   color: #020617 !important;
 }
 
+html.light .bg-emerald-600,
+html.light .bg-sky-600,
 html.light .bg-rose-600 {
   color: #ffffff !important;
 }

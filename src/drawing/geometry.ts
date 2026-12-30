@@ -496,3 +496,95 @@ export function computeRotatedRectCorners(
     { x: p1.x + ox, y: p1.y + oy },
   ];
 }
+
+/**
+ * Resize a 2-anchor rectangular/range drawing via any of its 4 corners:
+ * cornerIndex: 0 = (a0.time, a0.price), 1 = (a1.time, a1.price),
+ *              2 = (a1.time, a0.price), 3 = (a0.time, a1.price)
+ */
+export function updateRectCornerAnchor(
+  drawing: ChartDrawing,
+  cornerIndex: number,
+  nextPoint: ChartPoint
+): ChartDrawing {
+  if (drawing.anchors.length < 2) {
+    return updateDrawingAnchor(drawing, cornerIndex, nextPoint);
+  }
+  const a0 = { ...drawing.anchors[0] };
+  const a1 = { ...drawing.anchors[1] };
+
+  if (cornerIndex === 0) {
+    a0.time = nextPoint.time;
+    a0.price = nextPoint.price;
+  } else if (cornerIndex === 1) {
+    a1.time = nextPoint.time;
+    a1.price = nextPoint.price;
+  } else if (cornerIndex === 2) {
+    // Top/bottom opposite corner: a1.time + a0.price
+    a1.time = nextPoint.time;
+    a0.price = nextPoint.price;
+  } else if (cornerIndex === 3) {
+    // Opposite corner: a0.time + a1.price
+    a0.time = nextPoint.time;
+    a1.price = nextPoint.price;
+  }
+
+  return {
+    ...drawing,
+    anchors: [a0, a1, ...drawing.anchors.slice(2)],
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Proportionally scale all anchors of a multi-point/brush drawing from an opposite fixed corner
+ * to a dragged corner, enabling smooth resize of Brush strokes and complex shapes.
+ */
+export function scaleDrawingAnchors(
+  drawing: ChartDrawing,
+  fixedCorner: ChartPoint,
+  oldDragCorner: ChartPoint,
+  newDragCorner: ChartPoint
+): ChartDrawing {
+  const oldDt = oldDragCorner.time - fixedCorner.time;
+  const oldDp = oldDragCorner.price - fixedCorner.price;
+  const scaleT = Math.abs(oldDt) > 1e-6 ? (newDragCorner.time - fixedCorner.time) / oldDt : 1;
+  const scaleP = Math.abs(oldDp) > 1e-9 ? (newDragCorner.price - fixedCorner.price) / oldDp : 1;
+
+  // Clamp scale so shape never collapses to NaN or extreme blowup
+  const clampedT = Number.isFinite(scaleT) ? Math.max(-20, Math.min(20, scaleT)) : 1;
+  const clampedP = Number.isFinite(scaleP) ? Math.max(-20, Math.min(20, scaleP)) : 1;
+
+  return {
+    ...drawing,
+    anchors: drawing.anchors.map((pt) => ({
+      time: Math.round(fixedCorner.time + (pt.time - fixedCorner.time) * clampedT),
+      price: fixedCorner.price + (pt.price - fixedCorner.price) * clampedP,
+    })),
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Build a smooth SVG quadratic Bezier path from pixel points for silky Brush strokes.
+ */
+export function buildSmoothSvgPath(points: PixelPoint[]): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) {
+    return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  }
+  if (points.length === 2) {
+    return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)} L ${points[1].x.toFixed(1)} ${points[1].y.toFixed(1)}`;
+  }
+
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const midX = (points[i].x + points[i + 1].x) / 2;
+    const midY = (points[i].y + points[i + 1].y) / 2;
+    d += ` Q ${points[i].x.toFixed(1)} ${points[i].y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)}`;
+  }
+  const last = points[points.length - 1];
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  return d;
+}
+

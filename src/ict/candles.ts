@@ -14,6 +14,8 @@ export const SYMBOL_BASE_CONFIG: Record<
   GBPUSD: { basePrice: 1.268, step: 0.00072, decimals: 5, label: 'British Pound / USD' },
   USDJPY: { basePrice: 153.4, step: 0.075, decimals: 3, label: 'US Dollar / Japanese Yen' },
   BTCUSDT: { basePrice: 91400, step: 145, decimals: 2, label: 'Bitcoin / Tether' },
+  US500: { basePrice: 5980.0, step: 3.2, decimals: 2, label: 'S&P 500 Index' },
+  NAS100: { basePrice: 20950.0, step: 14.0, decimals: 2, label: 'Nasdaq 100 Index' },
 };
 
 export function timeframeSeconds(tf: Timeframe): number {

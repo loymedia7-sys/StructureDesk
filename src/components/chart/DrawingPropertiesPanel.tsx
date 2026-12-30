@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bookmark,
+  Check,
   Copy,
   Eye,
   EyeOff,
@@ -24,6 +26,7 @@ import { computePositionMetrics } from '../../drawing/geometry';
 import type {
   ChartDrawing,
   DrawingStyle,
+  DrawingTemplate,
   FibLevelConfig,
   FontWeightStyle,
   LineStyleType,
@@ -40,6 +43,10 @@ interface DrawingPropertiesPanelProps {
   onDuplicateDrawing: (id: string) => void;
   onDeleteDrawing: (id: string) => void;
   onSaveDefaultStyle: (style: DrawingStyle) => void;
+  templates: DrawingTemplate[];
+  onApplyTemplate: (template: DrawingTemplate) => void;
+  onSaveTemplate: (name: string) => void;
+  onDeleteTemplate: (templateId: string) => void;
   decimals: number;
 }
 
@@ -54,7 +61,7 @@ const COLOR_SWATCHES = [
   '#94A3B8',
 ];
 
-export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = ({
+export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = React.memo(({
   activeTab,
   onChangeTab,
   onClose,
@@ -65,11 +72,17 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = ({
   onDuplicateDrawing,
   onDeleteDrawing,
   onSaveDefaultStyle,
+  templates,
+  onApplyTemplate,
+  onSaveTemplate,
+  onDeleteTemplate,
   decimals,
 }) => {
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [savedDefaultToast, setSavedDefaultToast] = useState(false);
+  const [newTplName, setNewTplName] = useState('');
+  const [appliedTplId, setAppliedTplId] = useState<string | null>(null);
 
   const selected = useMemo(
     () => drawings.find((d) => d.id === selectedDrawingId) ?? null,
@@ -171,7 +184,7 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = ({
     <aside
       aria-label="Drawing settings and object tree"
       data-testid="drawing-properties-panel"
-      className="flex h-full w-72 max-w-[85vw] flex-col border-l border-slate-800 bg-[#0D1424] text-xs text-slate-200 shrink-0 overflow-hidden"
+      className="absolute right-0 top-0 bottom-0 z-30 md:static flex h-full w-72 max-w-[85vw] flex-col border-l border-slate-800 bg-[#0D1424] text-xs text-slate-200 shadow-2xl md:shadow-none shrink-0 overflow-hidden"
     >
       {/* Header Tabs */}
       <div className="flex items-center justify-between border-b border-slate-800 px-2 py-1.5 shrink-0">
@@ -860,6 +873,78 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = ({
               </div>
             )}
 
+            {/* Drawing Templates */}
+            <div className="space-y-2 border-t border-slate-800 pt-3">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Bookmark className="h-3 w-3 text-sky-400" />
+                <span>Drawing Templates</span>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = newTplName.trim();
+                  if (!clean) return;
+                  onSaveTemplate(clean);
+                  setNewTplName('');
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  value={newTplName}
+                  onChange={(e) => setNewTplName(e.target.value)}
+                  maxLength={60}
+                  placeholder="Save current style as..."
+                  className="min-w-0 flex-1 rounded border border-slate-700 bg-[#0B1120] px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newTplName.trim()}
+                  className="inline-flex items-center gap-0.5 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" />
+                  Save
+                </button>
+              </form>
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                {templates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex items-center gap-1 rounded border border-slate-800 bg-[#0B1120]/70 hover:border-sky-500/40"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyTemplate(tpl);
+                        setAppliedTplId(tpl.id);
+                        window.setTimeout(() => setAppliedTplId(null), 900);
+                      }}
+                      className="flex flex-1 items-center gap-2 px-2 py-1 text-left text-[11px] text-slate-200 hover:text-white min-w-0"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tpl.style.color }}
+                      />
+                      <span className="truncate flex-1">{tpl.name}</span>
+                      {appliedTplId === tpl.id && (
+                        <Check className="h-3 w-3 text-emerald-400 shrink-0" />
+                      )}
+                    </button>
+                    {!tpl.isBuiltIn && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTemplate(tpl.id)}
+                        aria-label={`Delete template ${tpl.name}`}
+                        className="p-1 text-slate-500 hover:text-rose-400 shrink-0"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
             {/* Save as Default Style */}
             <div className="border-t border-slate-800 pt-3">
               <button
@@ -879,4 +964,7 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+DrawingPropertiesPanel.displayName = 'DrawingPropertiesPanel';
+

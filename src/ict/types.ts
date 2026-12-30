@@ -23,7 +23,24 @@ export const ALL_TIMEFRAMES: readonly Timeframe[] = [
   '1M',
 ] as const;
 
-export type MarketSymbol = 'XAUUSD' | 'EURUSD' | 'GBPUSD' | 'USDJPY' | 'BTCUSDT';
+export type MarketSymbol =
+  | 'XAUUSD'
+  | 'EURUSD'
+  | 'GBPUSD'
+  | 'USDJPY'
+  | 'BTCUSDT'
+  | 'US500'
+  | 'NAS100';
+
+export const ALL_SYMBOLS: readonly MarketSymbol[] = [
+  'XAUUSD',
+  'EURUSD',
+  'GBPUSD',
+  'USDJPY',
+  'BTCUSDT',
+  'US500',
+  'NAS100',
+] as const;
 
 export type TrendBias = 'bullish' | 'bearish' | 'neutral';
 

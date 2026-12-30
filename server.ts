@@ -11,6 +11,7 @@ import {
 } from './src/ict/candles';
 import { buildAnalystInputPayload } from './src/ict/engine';
 import {
+  ALL_SYMBOLS,
   ALL_TIMEFRAMES,
   type AIAnalysisResult,
   type CSNRRuleConfig,
@@ -23,7 +24,10 @@ import {
 } from './src/ict/types';
 
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const BUNDLED_SIGNALS_FILE = path.resolve(process.cwd(), 'data', 'signals.json');
+const DATA_DIR = process.env.VERCEL
+  ? '/tmp/structuredesk-data'
+  : path.resolve(process.cwd(), 'data');
 const SIGNALS_FILE = path.join(DATA_DIR, 'signals.json');
 
 function ensureDataDir() {
@@ -33,12 +37,16 @@ function ensureDataDir() {
 }
 
 function readSignals(): PersistedSignal[] {
-  ensureDataDir();
-  if (!fs.existsSync(SIGNALS_FILE)) {
+  const sourceFile = fs.existsSync(SIGNALS_FILE)
+    ? SIGNALS_FILE
+    : fs.existsSync(BUNDLED_SIGNALS_FILE)
+    ? BUNDLED_SIGNALS_FILE
+    : null;
+  if (!sourceFile) {
     return [];
   }
   try {
-    const raw = fs.readFileSync(SIGNALS_FILE, 'utf-8');
+    const raw = fs.readFileSync(sourceFile, 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -47,14 +55,20 @@ function readSignals(): PersistedSignal[] {
 }
 
 function writeSignals(signals: PersistedSignal[]) {
-  ensureDataDir();
-  fs.writeFileSync(SIGNALS_FILE, JSON.stringify(signals, null, 2), 'utf-8');
+  try {
+    ensureDataDir();
+    fs.writeFileSync(SIGNALS_FILE, JSON.stringify(signals, null, 2), 'utf-8');
+  } catch {
+    // Ignore read-only filesystem errors in ephemeral serverless environments
+  }
 }
 
 function getSymbolDecimals(symbol: MarketSymbol): number {
   switch (symbol) {
     case 'XAUUSD':
     case 'BTCUSDT':
+    case 'US500':
+    case 'NAS100':
       return 2;
     case 'USDJPY':
       return 3;
@@ -130,6 +144,8 @@ function mapSymbolToSwissquote(symbol: MarketSymbol): string | null {
     case 'USDJPY':
       return 'USD/JPY';
     case 'BTCUSDT':
+    case 'US500':
+    case 'NAS100':
       return null;
   }
 }
@@ -146,6 +162,10 @@ function mapSymbolToYahoo(symbol: MarketSymbol): string {
       return 'JPY=X';
     case 'BTCUSDT':
       return 'BTC-USD';
+    case 'US500':
+      return 'ES=F';
+    case 'NAS100':
+      return 'NQ=F';
   }
 }
 
@@ -584,6 +604,82 @@ async function fetchLiveCandles(
   }
 }
 
+async function fetchSingleTimeframeLiveCandles(
+  symbol: MarketSymbol,
+  timeframe: Timeframe,
+  spotQuote: SpotQuote | null,
+  signal: AbortSignal
+): Promise<{ candles: Candle[]; formingCandle: Candle | null; provider: string }> {
+  const tfSec = timeframeSeconds(timeframe);
+  const decimals = getSymbolDecimals(symbol);
+
+  if (symbol === 'BTCUSDT') {
+    const interval = mapTimeframeToBinance(timeframe);
+    const limit = timeframe === '1M' ? 60 : timeframe === '1W' ? 100 : 161;
+    const res = await fetch(
+      `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=${limit}`,
+      { signal }
+    );
+    if (!res.ok) throw new Error(`Binance ${timeframe} HTTP ${res.status}`);
+    const rows = (await res.json()) as unknown[][];
+    const all: Candle[] = rows.map((r) => ({
+      time: Math.floor(Number(r[0]) / 1000),
+      open: Number(r[1]),
+      high: Number(r[2]),
+      low: Number(r[3]),
+      close: Number(r[4]),
+      volume: Number(r[5]),
+    }));
+    return {
+      candles: all.length > 1 ? all.slice(0, -1) : all,
+      formingCandle: all.length > 1 ? all[all.length - 1] : null,
+      provider: 'Binance Live (BINANCE:BTCUSDT)',
+    };
+  }
+
+  if (symbol === 'XAUUSD') {
+    const okxBar = mapTimeframeToOkx(timeframe);
+    const limit = timeframe === '1M' ? 60 : timeframe === '1W' ? 100 : 165;
+    const okxBars = await fetchOkxXautCandles(okxBar, limit, signal);
+    const rawLatest = okxBars[okxBars.length - 1];
+    const spotOffset =
+      spotQuote && rawLatest && Math.abs(spotQuote.mid - rawLatest.close) < 200
+        ? roundPrice(spotQuote.mid - rawLatest.close, decimals)
+        : 0;
+    const aligned = shiftCandlesOffset(okxBars, spotOffset, decimals);
+    const { closedLtf, formingCandle } = mergeSpotIntoBars(aligned, tfSec, spotQuote, decimals);
+    return {
+      candles: closedLtf,
+      formingCandle,
+      provider: spotQuote ? 'Swissquote Spot XAU/USD + OKX' : 'Spot Gold Proxy (XAUT-USDT)',
+    };
+  }
+
+  const yahooSym = mapSymbolToYahoo(symbol);
+  const { interval, range } = mapTimeframeToYahoo(timeframe);
+  const res = await fetch(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSym
+    )}?interval=${interval}&range=${range}`,
+    {
+      signal,
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    }
+  );
+  if (!res.ok) throw new Error(`Yahoo ${yahooSym} ${timeframe} HTTP ${res.status}`);
+  const payload = await res.json();
+  const all = parseYahooBars(payload, tfSec);
+  const { closedLtf, formingCandle } = mergeSpotIntoBars(all, tfSec, spotQuote, decimals);
+  const sqPair = mapSymbolToSwissquote(symbol);
+  return {
+    candles: closedLtf,
+    formingCandle,
+    provider: spotQuote
+      ? `Swissquote Spot ${sqPair} + Yahoo`
+      : `Yahoo Finance (${yahooSym})`,
+  };
+}
+
 function isSafeHttpsWebhook(urlStr: string): boolean {
   try {
     const parsed = new URL(urlStr);
@@ -605,7 +701,7 @@ function isSafeHttpsWebhook(urlStr: string): boolean {
   }
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -622,7 +718,7 @@ async function startServer() {
     const source = String(req.query.source || 'live');
     const scenario = (String(req.query.scenario || 'london_bullish_sweep') as ReplayScenarioId);
 
-    const validSymbols: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
+    const validSymbols: readonly MarketSymbol[] = ALL_SYMBOLS;
     const validTfs: readonly Timeframe[] = ALL_TIMEFRAMES;
 
     if (!validSymbols.includes(symbol) || !validTfs.includes(timeframe)) {
@@ -682,11 +778,128 @@ async function startServer() {
     });
   });
 
+  // Resilient Multi-Timeframe OHLCV endpoint for independent MSNR Storyline & Signal Engine
+  app.get('/api/msnr/candles', async (req, res) => {
+    const symbol = String(req.query.symbol || 'XAUUSD') as MarketSymbol;
+    const source = String(req.query.source || 'live');
+    const scenario = String(req.query.scenario || 'london_bullish_sweep') as ReplayScenarioId;
+    const rawTfs = String(req.query.timeframes || '1M,1W,1D,4H,1H,30m,15m,5m')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean) as Timeframe[];
+
+    if (!ALL_SYMBOLS.includes(symbol)) {
+      res.status(400).json({ error: `Unsupported symbol: ${symbol}` });
+      return;
+    }
+
+    const requestedTfs = Array.from(
+      new Set(rawTfs.filter((tf) => ALL_TIMEFRAMES.includes(tf)))
+    );
+    if (requestedTfs.length === 0) {
+      res.status(400).json({ error: 'No valid timeframes requested.' });
+      return;
+    }
+
+    const timeframesOut: Record<string, Candle[]> = {};
+    const feedHealth: Array<{
+      timeframe: Timeframe;
+      status: 'ok' | 'partial' | 'missing' | 'delayed';
+      candleCount: number;
+      provider: string;
+      warning?: string;
+    }> = [];
+
+    if (source !== 'live') {
+      for (const tf of requestedTfs) {
+        const count = tf === '1M' ? 48 : tf === '1W' ? 80 : 160;
+        const ds = generateInstitutionalDataset({
+          symbol,
+          timeframe: tf,
+          count,
+          scenario,
+        });
+        timeframesOut[tf] = ds.ltfCandles;
+        feedHealth.push({
+          timeframe: tf,
+          status: 'ok',
+          candleCount: ds.ltfCandles.length,
+          provider: 'Institutional Closed-Candle Replay',
+        });
+      }
+      res.json({
+        symbol,
+        feedSource: 'replay',
+        fetchedAt: new Date().toISOString(),
+        spot: null,
+        timeframes: timeframesOut,
+        feedHealth,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7500);
+    try {
+      const spotQuote = await fetchSwissquoteSpot(symbol, controller.signal).catch(() => null);
+      await Promise.all(
+        requestedTfs.map(async (tf) => {
+          try {
+            const fetched = await fetchSingleTimeframeLiveCandles(
+              symbol,
+              tf,
+              spotQuote,
+              controller.signal
+            );
+            timeframesOut[tf] = fetched.candles;
+            feedHealth.push({
+              timeframe: tf,
+              status: fetched.candles.length >= 6 ? 'ok' : 'partial',
+              candleCount: fetched.candles.length,
+              provider: fetched.provider,
+              ...(fetched.candles.length < 6
+                ? { warning: `Only ${fetched.candles.length} closed candles available` }
+                : {}),
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Feed request timed out';
+            timeframesOut[tf] = [];
+            feedHealth.push({
+              timeframe: tf,
+              status: 'missing',
+              candleCount: 0,
+              provider: 'Unavailable',
+              warning: msg,
+            });
+          }
+        })
+      );
+
+      res.json({
+        symbol,
+        feedSource: 'live',
+        fetchedAt: new Date().toISOString(),
+        spot: spotQuote
+          ? {
+              bid: spotQuote.bid,
+              ask: spotQuote.ask,
+              mid: spotQuote.mid,
+              spread: roundPrice(spotQuote.ask - spotQuote.bid, getSymbolDecimals(symbol)),
+            }
+          : null,
+        timeframes: timeframesOut,
+        feedHealth,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
   // Real-time Server-Sent Events (SSE) market stream
   app.get('/api/stream', async (req, res) => {
     const symbol = (String(req.query.symbol || 'XAUUSD') as MarketSymbol);
     const timeframe = (String(req.query.timeframe || '5m') as Timeframe);
-    const validSymbols: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
+    const validSymbols: readonly MarketSymbol[] = ALL_SYMBOLS;
     const validTfs: readonly Timeframe[] = ALL_TIMEFRAMES;
 
     if (!validSymbols.includes(symbol) || !validTfs.includes(timeframe)) {
@@ -1397,6 +1610,14 @@ Assign a grade based on confluence count and quality:
     }
   });
 
+  return app;
+}
+
+export const apiApp = createApiApp();
+export default apiApp;
+
+async function startServer() {
+  const app = apiApp;
   const currentFile = fileURLToPath(import.meta.url);
   const currentDir = path.dirname(currentFile);
   const isCompiledServer = currentFile.endsWith('server.js');
@@ -1439,7 +1660,9 @@ Assign a grade based on confluence count and quality:
   process.on('SIGINT', shutdown);
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}

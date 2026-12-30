@@ -39,6 +39,55 @@ service cloud.firestore {
         && data.updatedAt is number;
     }
 
+    function isValidMSNRSignal(data, userId, signalId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'setupId', 'strategy', 'source', 'symbol', 'action',
+          'analysisTimeframe', 'storylineTimeframe', 'entryConfirmationTimeframe',
+          'storylineDirection', 'levelType', 'levelFlip', 'levelFresh', 'levelPrice',
+          'entryPrice', 'stopLoss', 'tp1', 'tp2', 'tp3', 'rrRatio', 'qualityScore',
+          'qualityLabel', 'lifecycleStatus', 'session', 'confirmationTime',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'setupId', 'strategy', 'source', 'symbol', 'action',
+          'analysisTimeframe', 'storylineTimeframe', 'entryConfirmationTimeframe',
+          'storylineDirection', 'levelType', 'levelFlip', 'levelFresh', 'levelPrice',
+          'entryPrice', 'stopLoss', 'tp1', 'tp2', 'tp3', 'rrRatio', 'qualityScore',
+          'qualityLabel', 'lifecycleStatus', 'session', 'confirmationTime',
+          'createdAt', 'updatedAt', 'outcome', 'realizedR'
+        ])
+        && data.id == signalId
+        && data.setupId == signalId
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.strategy == 'MSNR'
+        && (data.action == 'BUY' || data.action == 'SELL')
+        && data.symbol is string && data.symbol.size() > 0 && data.symbol.size() <= 16
+        && data.entryPrice is number && data.stopLoss is number
+        && data.tp1 is number && data.tp2 is number && data.tp3 is number
+        && data.qualityScore is number && data.qualityScore >= 0 && data.qualityScore <= 100
+        && data.confirmationTime is number;
+    }
+
+    function isValidMSNRSettings(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'analysisTimeframe', 'storylineTimeframe', 'entryConfirmationTimeframe',
+          'minSetupScore', 'minRR', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'analysisTimeframe', 'storylineTimeframe', 'entryConfirmationTimeframe',
+          'timeframePairs', 'minSetupScore', 'minRR', 'atrPeriod', 'atrSafetyBuffer',
+          'gapStrengthThreshold', 'requireFreshLevel', 'maxRetestsAllowed',
+          'levelTouchToleranceAtr', 'signalNotifications', 'overlayVisibility',
+          'colors', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.minSetupScore is number && data.minSetupScore >= 0 && data.minSetupScore <= 100
+        && data.minRR is number && data.minRR >= 0.5 && data.minRR <= 10
+        && data.updatedAt is number;
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email != null && request.auth.token.email.lower() == 'loymedia7@gmail.com') ||
@@ -68,6 +117,34 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(drawingId)
           && (request.auth.uid == userId || isAdmin());
+      }
+
+      match /msnrSignals/{signalId} {
+        allow get: if isSignedIn() && isValidId(signalId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create: if isSignedIn()
+          && request.auth.uid == userId
+          && isValidId(signalId)
+          && isValidMSNRSignal(request.resource.data, userId, signalId);
+        allow update: if isSignedIn()
+          && request.auth.uid == userId
+          && isValidId(signalId)
+          && isValidMSNRSignal(request.resource.data, userId, signalId)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isSignedIn()
+          && isValidId(signalId)
+          && (request.auth.uid == userId || isAdmin());
+      }
+
+      match /msnrSettings/{docId} {
+        allow get, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isSignedIn()
+          && request.auth.uid == userId
+          && isValidId(docId)
+          && isValidMSNRSettings(request.resource.data, userId);
+        allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       }
     }
 

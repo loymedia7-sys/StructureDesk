@@ -29,6 +29,7 @@ import {
 } from './ict/candles';
 import { evaluateMultiTimeframeSetup } from './ict/engine';
 import {
+  ALL_SYMBOLS,
   ALL_TIMEFRAMES,
   type AIAnalysisResult,
   type CSNRRuleConfig,
@@ -39,6 +40,31 @@ import {
   type RiskSettings,
   type Timeframe,
 } from './ict/types';
+import { MSNR_REQUIRED_TIMEFRAMES, runMSNRAnalysis } from './msnr/engine';
+import { buildHistoricalRecordFromSignal, upsertMSNRSignalRecord } from './msnr/sanitize';
+import {
+  deleteMSNRSignalRecord,
+  loadLocalMSNRSettings,
+  loadLocalMSNRSignals,
+  loadMSNRSettings,
+  loadMSNRSignals,
+  persistMSNRSignalRecord,
+  saveMSNRSettings,
+} from './msnr/storage';
+import {
+  type MSNRChartOverlayConfig,
+  type MSNRHistoricalSignalRecord,
+  type MSNRLevel,
+  type MSNRMultiTfCandles,
+  type MSNRSettings,
+  type MSNRSignal,
+  type MSNRTimeframeFeedMeta,
+} from './msnr/types';
+import { MSNRDashboardHeader } from './components/msnr/MSNRDashboardHeader';
+import { MSNRLiveSignalPanel } from './components/msnr/MSNRLiveSignalPanel';
+import { MSNRStorylineMatrix } from './components/msnr/MSNRStorylineMatrix';
+import { MSNRBacktestPanel } from './components/msnr/MSNRBacktestPanel';
+import { MSNRSettingsPanel } from './components/msnr/MSNRSettingsPanel';
 
 const CSNR_STORAGE_KEY = 'structuredesk_csnr_rule_v1';
 
@@ -48,7 +74,7 @@ const DEFAULT_CSNR_RULE: CSNRRuleConfig = {
   gradeFit: 'confluence',
 };
 
-const SYMBOLS: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
+const SYMBOLS: readonly MarketSymbol[] = ALL_SYMBOLS;
 const TIMEFRAMES: readonly Timeframe[] = ALL_TIMEFRAMES;
 
 const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -83,6 +109,18 @@ function WorkspaceView() {
   const [streamConnected, setStreamConnected] = useState(false);
   const [lastTickTime, setLastTickTime] = useState<number | null>(null);
   const [chartMode, setChartMode] = useState<'smc' | 'tradingview'>('smc');
+  const [activeStrategy, setActiveStrategy] = useState<'smc' | 'msnr'>('smc');
+  const [msnrSubView, setMsnrSubView] = useState<'live' | 'backtest' | 'settings'>('live');
+  const [msnrSettings, setMsnrSettings] = useState<MSNRSettings>(() =>
+    loadLocalMSNRSettings()
+  );
+  const [msnrCandlesByTf, setMsnrCandlesByTf] = useState<MSNRMultiTfCandles>({});
+  const [msnrFeedHealth, setMsnrFeedHealth] = useState<MSNRTimeframeFeedMeta[]>([]);
+  const [msnrLoading, setMsnrLoading] = useState(false);
+  const [selectedMSNRLevel, setSelectedMSNRLevel] = useState<MSNRLevel | null>(null);
+  const [msnrLiveRecords, setMsnrLiveRecords] = useState<MSNRHistoricalSignalRecord[]>(() =>
+    loadLocalMSNRSignals()
+  );
   const [language, setLanguage] = useState<'en' | 'km'>('en');
   const [newsRisk, setNewsRisk] = useState<NewsRiskLevel>('none');
   const [csnrRule, setCsnrRule] = useState<CSNRRuleConfig>(() => {
@@ -370,6 +408,178 @@ function WorkspaceView() {
     });
   }, [symbol, timeframe, htfCandles, mtfCandles, ltfCandles]);
 
+  // Load persisted MSNR settings & historical confirmed signals from Firestore/localStorage
+  useEffect(() => {
+    let cancelled = false;
+    loadMSNRSettings(user?.uid).then((loaded) => {
+      if (!cancelled) setMsnrSettings(loaded);
+    });
+    loadMSNRSignals(user?.uid).then((records) => {
+      if (!cancelled) setMsnrLiveRecords(records);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
+
+  const handleUpdateMSNRSettings = useCallback(
+    (next: MSNRSettings) => {
+      setMsnrSettings(next);
+      void saveMSNRSettings(user?.uid, next);
+    },
+    [user?.uid]
+  );
+
+  const handleToggleMSNROverlay = useCallback(
+    (key: keyof MSNRChartOverlayConfig) => {
+      setMsnrSettings((prev) => {
+        const next: MSNRSettings = {
+          ...prev,
+          overlayVisibility: {
+            ...prev.overlayVisibility,
+            [key]: !prev.overlayVisibility[key],
+          },
+        };
+        void saveMSNRSettings(user?.uid, next);
+        return next;
+      });
+    },
+    [user?.uid]
+  );
+
+  const fetchMSNRMultiTfCandles = useCallback(
+    async (
+      targetSymbol: MarketSymbol,
+      targetMode: 'replay' | 'live' | 'custom',
+      targetScenario: ReplayScenarioId
+    ) => {
+      if (targetMode === 'custom') return;
+      setMsnrLoading(true);
+      setSelectedMSNRLevel(null);
+      try {
+        const pairTfs = msnrSettings.timeframePairs.flatMap((p) => [p.htf, p.ltf]);
+        const needed = Array.from(
+          new Set<Timeframe>([
+            ...MSNR_REQUIRED_TIMEFRAMES,
+            ...pairTfs,
+            msnrSettings.analysisTimeframe,
+            msnrSettings.storylineTimeframe,
+            msnrSettings.entryConfirmationTimeframe,
+            timeframe,
+          ])
+        );
+        const params = new URLSearchParams({
+          symbol: targetSymbol,
+          source: targetMode === 'live' ? 'live' : 'replay',
+          scenario: targetScenario,
+          timeframes: needed.join(','),
+        });
+        const res = await fetch(`/api/msnr/candles?${params.toString()}`);
+        if (!res.ok) throw new Error(`MSNR feed HTTP ${res.status}`);
+        const data = await res.json();
+        setMsnrCandlesByTf((data.timeframes ?? {}) as MSNRMultiTfCandles);
+        setMsnrFeedHealth(Array.isArray(data.feedHealth) ? data.feedHealth : []);
+      } catch {
+        // Fallback deterministically if backend MTF endpoint is temporarily unreachable
+        const fallback: MSNRMultiTfCandles = {};
+        for (const tf of MSNR_REQUIRED_TIMEFRAMES) {
+          fallback[tf] = generateInstitutionalDataset({
+            symbol: targetSymbol,
+            timeframe: tf,
+            count: tf === '1M' ? 48 : 140,
+            scenario: targetScenario,
+          }).ltfCandles;
+        }
+        setMsnrCandlesByTf(fallback);
+        setMsnrFeedHealth([]);
+      } finally {
+        setMsnrLoading(false);
+      }
+    },
+    [
+      msnrSettings.analysisTimeframe,
+      msnrSettings.entryConfirmationTimeframe,
+      msnrSettings.storylineTimeframe,
+      msnrSettings.timeframePairs,
+      timeframe,
+    ]
+  );
+
+  useEffect(() => {
+    if (activeStrategy !== 'msnr') return;
+    void fetchMSNRMultiTfCandles(symbol, feedMode, scenario);
+  }, [activeStrategy, symbol, feedMode, scenario, fetchMSNRMultiTfCandles]);
+
+  // Merge active live-stream closed candles for the displayed timeframe into MSNR multi-TF map
+  const mergedMSNRCandles = useMemo<MSNRMultiTfCandles>(() => {
+    const merged: MSNRMultiTfCandles = { ...msnrCandlesByTf };
+    if (ltfCandles.length > 0) {
+      merged[timeframe] = ltfCandles;
+    }
+    if (!merged['1H']?.length && mtfCandles.length > 0) {
+      merged['1H'] = mtfCandles;
+    }
+    if (!merged['4H']?.length && htfCandles.length > 0) {
+      merged['4H'] = htfCandles;
+    }
+    return merged;
+  }, [msnrCandlesByTf, ltfCandles, mtfCandles, htfCandles, timeframe]);
+
+  const msnrAnalysis = useMemo(() => {
+    if (activeStrategy !== 'msnr') return null;
+    return runMSNRAnalysis({
+      symbol,
+      chartTimeframe: timeframe,
+      candlesByTf: mergedMSNRCandles,
+      settings: msnrSettings,
+      liveQuote,
+      formingCandle,
+      feedHealth: msnrFeedHealth,
+    });
+  }, [
+    activeStrategy,
+    symbol,
+    timeframe,
+    mergedMSNRCandles,
+    msnrSettings,
+    liveQuote,
+    formingCandle,
+    msnrFeedHealth,
+  ]);
+
+  const handleSaveMSNRSignal = useCallback(
+    (sig: MSNRSignal) => {
+      const rec = buildHistoricalRecordFromSignal(sig, user?.uid);
+      if (!rec) return;
+      setMsnrLiveRecords((prev) => upsertMSNRSignalRecord(prev, rec));
+      void persistMSNRSignalRecord(user?.uid, rec);
+    },
+    [user?.uid]
+  );
+
+  const handleDeleteMSNRRecord = useCallback(
+    (setupId: string) => {
+      setMsnrLiveRecords((prev) => prev.filter((r) => r.setupId !== setupId));
+      void deleteMSNRSignalRecord(user?.uid, setupId);
+    },
+    [user?.uid]
+  );
+
+  // Auto-record newly confirmed BUY/SELL signals with deterministic setupId deduplication
+  useEffect(() => {
+    if (activeStrategy !== 'msnr' || !msnrAnalysis) return;
+    const sig = msnrAnalysis.signal;
+    if (sig.action !== 'BUY' && sig.action !== 'SELL') return;
+    const rec = buildHistoricalRecordFromSignal(sig, user?.uid);
+    if (!rec) return;
+    setMsnrLiveRecords((prev) => {
+      const exists = prev.find((r) => r.setupId === rec.setupId);
+      if (exists && exists.lifecycleStatus === rec.lifecycleStatus) return prev;
+      void persistMSNRSignalRecord(user?.uid, rec);
+      return upsertMSNRSignalRecord(prev, rec);
+    });
+  }, [activeStrategy, msnrAnalysis, user?.uid]);
+
   const handleRunAIAnalysis = async () => {
     setActiveTab('desk');
     if (!evaluation.setup) {
@@ -507,6 +717,72 @@ function WorkspaceView() {
 
       <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
         <div className={activeTab === 'desk' ? 'space-y-6' : 'hidden'}>
+          {/* Independent Strategy Analysis Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div
+              role="tablist"
+              aria-label="Strategy Analysis Engine"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeStrategy === 'smc'}
+                onClick={() => setActiveStrategy('smc')}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeStrategy === 'smc'
+                    ? 'bg-slate-800 text-sky-400 ring-1 ring-sky-500/40'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                SMC / ICT Institutional
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="strategy-tab-msnr"
+                aria-selected={activeStrategy === 'msnr'}
+                onClick={() => setActiveStrategy('msnr')}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeStrategy === 'msnr'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                MSNR — Malaysian Support &amp; Resistance
+              </button>
+            </div>
+
+            {activeStrategy === 'msnr' && (
+              <div
+                role="group"
+                aria-label="MSNR workspace views"
+                className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-1"
+              >
+                {(
+                  [
+                    ['live', 'Live Analysis'],
+                    ['backtest', 'Backtest & Ledger'],
+                    ['settings', 'MSNR Settings'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMsnrSubView(id)}
+                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      msnrSubView === id
+                        ? 'bg-slate-800 text-emerald-300'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Workspace Toolbar */}
           <div className="flex flex-col gap-3 border-b border-slate-800 pb-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-3">
@@ -514,7 +790,7 @@ function WorkspaceView() {
               <div
                 role="group"
                 aria-label="Select trading symbol"
-                className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1"
+                className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto max-w-full"
               >
                 {SYMBOLS.map((sym) => (
                   <button
@@ -608,9 +884,9 @@ function WorkspaceView() {
               )}
             </div>
 
-            {/* Chart Mode & SMC Overlay Toggles */}
+            {/* Chart Mode & Strategy Overlay Toggles */}
             <div className="flex flex-wrap items-center gap-3">
-              {chartMode === 'smc' && (
+              {chartMode === 'smc' && activeStrategy === 'smc' && (
                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                   {(
                     [
@@ -642,6 +918,34 @@ function WorkspaceView() {
                 </div>
               )}
 
+              {chartMode === 'smc' && activeStrategy === 'msnr' && msnrSubView === 'live' && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  {(
+                    [
+                      ['aLevels', 'A-Levels'],
+                      ['vLevels', 'V-Levels'],
+                      ['gapLevels', 'Gap'],
+                      ['rbsSbr', 'RBS/SBR'],
+                      ['unfreshLevels', 'Unfresh'],
+                      ['signalLevels', 'SL/TP'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label
+                      key={key}
+                      className="inline-flex items-center gap-1.5 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={msnrSettings.overlayVisibility[key]}
+                        onChange={() => handleToggleMSNROverlay(key)}
+                        className="rounded border-slate-700 bg-[#0F172A] text-emerald-400 focus:ring-emerald-400"
+                      />
+                      <span className="whitespace-nowrap">{label}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1">
                 <button
                   type="button"
@@ -652,7 +956,7 @@ function WorkspaceView() {
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  SMC Canvas
+                  {activeStrategy === 'msnr' ? 'MSNR Canvas' : 'SMC Canvas'}
                 </button>
                 <button
                   type="button"
@@ -675,131 +979,231 @@ function WorkspaceView() {
             </div>
           )}
 
-          {/* Multi-Timeframe Confluence Strip */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-              <p className="text-xs text-slate-400">HTF Bias (4H / Daily)</p>
-              <p
-                data-testid="htf-bias"
-                className={`mt-1 font-display text-base font-semibold capitalize ${
-                  htfBias === 'bullish'
-                    ? 'text-emerald-400'
-                    : htfBias === 'bearish'
-                    ? 'text-rose-400'
-                    : 'text-slate-300'
-                }`}
-              >
-                {htfBias}
-              </p>
-            </div>
+          {activeStrategy === 'msnr' ? (
+            <div className="space-y-6">
+              {msnrSubView === 'live' && (
+                <>
+                  <MSNRDashboardHeader
+                    analysis={msnrAnalysis}
+                    isLoading={msnrLoading}
+                    onRefresh={() => void fetchMSNRMultiTfCandles(symbol, feedMode, scenario)}
+                  />
 
-            <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-              <p className="text-xs text-slate-400">MTF Structure (1H)</p>
-              <p
-                className={`mt-1 font-display text-base font-semibold capitalize ${
-                  mtfStructure === 'bullish'
-                    ? 'text-emerald-400'
-                    : mtfStructure === 'bearish'
-                    ? 'text-rose-400'
-                    : 'text-slate-300'
-                }`}
-              >
-                {mtfStructure}
-              </p>
-            </div>
+                  <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+                    <div className="space-y-3 lg:col-span-8">
+                      {chartMode === 'smc' ? (
+                        <SMCCandleChart
+                          symbol={symbol}
+                          timeframe={timeframe}
+                          onSelectSymbol={handleSelectSymbol}
+                          onSelectTimeframe={handleSelectTimeframe}
+                          userId={user?.uid ?? null}
+                          accountBalance={riskSettings.accountBalance}
+                          riskPercent={riskSettings.riskPercent}
+                          candles={ltfCandles}
+                          formingCandle={formingCandle}
+                          liveQuote={liveQuote}
+                          isLiveStream={feedMode === 'live' && streamConnected}
+                          lastTickTime={lastTickTime}
+                          feedWarning={feedWarning}
+                          feedProvider={feedProvider}
+                          analysis={ltfAnalysis}
+                          setup={setup}
+                          overlays={overlays}
+                          strategyMode="msnr"
+                          msnrAnalysis={msnrAnalysis}
+                          msnrSettings={msnrSettings}
+                          onToggleMSNROverlay={handleToggleMSNROverlay}
+                          selectedMSNRLevel={selectedMSNRLevel}
+                          onSelectMSNRLevel={setSelectedMSNRLevel}
+                        />
+                      ) : (
+                        <TradingViewEmbed symbol={symbol} timeframe={timeframe} />
+                      )}
 
-            <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-              <p className="text-xs text-slate-400">Active Killzone (UTC)</p>
-              <p
-                className={`mt-1 font-display text-base font-semibold ${
-                  ltfAnalysis.killzone.inKillzone
-                    ? 'text-sky-400'
-                    : 'text-slate-300'
-                }`}
-              >
-                {ltfAnalysis.killzone.label}
-              </p>
-            </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
+                        <span>
+                          {SYMBOL_BASE_CONFIG[symbol].label} · Feed: {feedProvider} · Click any MSNR
+                          level line to inspect history
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {msnrAnalysis
+                            ? `${msnrAnalysis.chartLevels.filter((l) => l.fresh).length} Fresh · ${
+                                msnrAnalysis.chartLevels.filter((l) => l.flipType !== 'NONE').length
+                              } RBS/SBR · ${msnrAnalysis.chartLevels.length} Total Levels`
+                            : 'Syncing MSNR levels...'}
+                        </span>
+                      </div>
+                    </div>
 
-            <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-              <p className="text-xs text-slate-400">Dealing Range</p>
-              <p className="mt-1 font-display text-base font-semibold capitalize text-slate-100">
-                {ltfAnalysis.dealingRange
-                  ? `${ltfAnalysis.dealingRange.zone} · ${ltfAnalysis.dealingRange.retracementPct.toFixed(
-                      0
-                    )}%`
-                  : 'Calculating'}
-              </p>
-            </div>
-          </div>
+                    <div className="lg:col-span-4">
+                      <MSNRLiveSignalPanel
+                        signal={msnrAnalysis?.signal ?? null}
+                        isSaved={Boolean(
+                          msnrAnalysis?.signal &&
+                            msnrLiveRecords.some(
+                              (r) => r.setupId === msnrAnalysis.signal.setupId
+                            )
+                        )}
+                        onSaveSignal={handleSaveMSNRSignal}
+                      />
+                    </div>
+                  </div>
 
-          {/* Primary 2-Column Workspace: Chart + AI Setup Panel */}
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-            <div className="space-y-3 lg:col-span-8">
-              {chartMode === 'smc' ? (
-                <SMCCandleChart
-                  symbol={symbol}
-                  timeframe={timeframe}
-                  onSelectSymbol={handleSelectSymbol}
-                  onSelectTimeframe={handleSelectTimeframe}
-                  userId={user?.uid ?? null}
-                  accountBalance={riskSettings.accountBalance}
-                  riskPercent={riskSettings.riskPercent}
-                  candles={ltfCandles}
-                  formingCandle={formingCandle}
-                  liveQuote={liveQuote}
-                  isLiveStream={feedMode === 'live' && streamConnected}
-                  lastTickTime={lastTickTime}
-                  feedWarning={feedWarning}
-                  feedProvider={feedProvider}
-                  analysis={ltfAnalysis}
-                  setup={setup}
-                  overlays={overlays}
-                  onToggleOverlay={(key) =>
-                    setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
-                  }
-                />
-              ) : (
-                <TradingViewEmbed symbol={symbol} timeframe={timeframe} />
+                  <MSNRStorylineMatrix
+                    symbol={symbol}
+                    analysis={msnrAnalysis}
+                    selectedLevel={selectedMSNRLevel}
+                    onSelectLevel={setSelectedMSNRLevel}
+                  />
+                </>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
-                <span>
-                  {SYMBOL_BASE_CONFIG[symbol].label} · Feed: {feedProvider}
-                </span>
-                <span className="font-mono tabular-nums text-slate-300">
-                  Active Zones: {activeFvgs} Unmitigated FVG · {activeObs} Order Blocks · {recentSweeps} Sweeps
-                </span>
+              {msnrSubView === 'backtest' && (
+                <MSNRBacktestPanel
+                  initialSymbol={symbol}
+                  settings={msnrSettings}
+                  liveRecords={msnrLiveRecords}
+                  onDeleteLiveRecord={handleDeleteMSNRRecord}
+                />
+              )}
+
+              {msnrSubView === 'settings' && (
+                <MSNRSettingsPanel
+                  settings={msnrSettings}
+                  onChange={handleUpdateMSNRSettings}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Multi-Timeframe Confluence Strip (SMC/ICT) */}
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
+                  <p className="text-xs text-slate-400">HTF Bias (4H / Daily)</p>
+                  <p
+                    data-testid="htf-bias"
+                    className={`mt-1 font-display text-base font-semibold capitalize ${
+                      htfBias === 'bullish'
+                        ? 'text-emerald-400'
+                        : htfBias === 'bearish'
+                        ? 'text-rose-400'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {htfBias}
+                  </p>
+                </div>
+
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
+                  <p className="text-xs text-slate-400">MTF Structure (1H)</p>
+                  <p
+                    className={`mt-1 font-display text-base font-semibold capitalize ${
+                      mtfStructure === 'bullish'
+                        ? 'text-emerald-400'
+                        : mtfStructure === 'bearish'
+                        ? 'text-rose-400'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {mtfStructure}
+                  </p>
+                </div>
+
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
+                  <p className="text-xs text-slate-400">Active Killzone (UTC)</p>
+                  <p
+                    className={`mt-1 font-display text-base font-semibold ${
+                      ltfAnalysis.killzone.inKillzone
+                        ? 'text-sky-400'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {ltfAnalysis.killzone.label}
+                  </p>
+                </div>
+
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
+                  <p className="text-xs text-slate-400">Dealing Range</p>
+                  <p className="mt-1 font-display text-base font-semibold capitalize text-slate-100">
+                    {ltfAnalysis.dealingRange
+                      ? `${ltfAnalysis.dealingRange.zone} · ${ltfAnalysis.dealingRange.retracementPct.toFixed(
+                          0
+                        )}%`
+                      : 'Calculating'}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="lg:col-span-4">
-              <AISetupPanel
-                setup={setup}
-                aiResult={aiResult}
-                aiError={aiError}
-                isAnalyzing={isAnalyzing}
-                language={language}
-                onChangeLanguage={setLanguage}
-                csnrRule={csnrRule}
-                onChangeCsnrRule={setCsnrRule}
-                newsRisk={newsRisk}
-                onChangeNewsRisk={setNewsRisk}
-                onRunAIAnalysis={handleRunAIAnalysis}
-                onSaveSignal={handleSaveSignal}
-                riskSettings={riskSettings}
-                existingSignals={signals}
+              {/* Primary 2-Column Workspace: Chart + AI Setup Panel */}
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+                <div className="space-y-3 lg:col-span-8">
+                  {chartMode === 'smc' ? (
+                    <SMCCandleChart
+                      symbol={symbol}
+                      timeframe={timeframe}
+                      onSelectSymbol={handleSelectSymbol}
+                      onSelectTimeframe={handleSelectTimeframe}
+                      userId={user?.uid ?? null}
+                      accountBalance={riskSettings.accountBalance}
+                      riskPercent={riskSettings.riskPercent}
+                      candles={ltfCandles}
+                      formingCandle={formingCandle}
+                      liveQuote={liveQuote}
+                      isLiveStream={feedMode === 'live' && streamConnected}
+                      lastTickTime={lastTickTime}
+                      feedWarning={feedWarning}
+                      feedProvider={feedProvider}
+                      analysis={ltfAnalysis}
+                      setup={setup}
+                      overlays={overlays}
+                      onToggleOverlay={(key) =>
+                        setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                    />
+                  ) : (
+                    <TradingViewEmbed symbol={symbol} timeframe={timeframe} />
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
+                    <span>
+                      {SYMBOL_BASE_CONFIG[symbol].label} · Feed: {feedProvider}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-300">
+                      Active Zones: {activeFvgs} Unmitigated FVG · {activeObs} Order Blocks · {recentSweeps} Sweeps
+                    </span>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-4">
+                  <AISetupPanel
+                    setup={setup}
+                    aiResult={aiResult}
+                    aiError={aiError}
+                    isAnalyzing={isAnalyzing}
+                    language={language}
+                    onChangeLanguage={setLanguage}
+                    csnrRule={csnrRule}
+                    onChangeCsnrRule={setCsnrRule}
+                    newsRisk={newsRisk}
+                    onChangeNewsRisk={setNewsRisk}
+                    onRunAIAnalysis={handleRunAIAnalysis}
+                    onSaveSignal={handleSaveSignal}
+                    riskSettings={riskSettings}
+                    existingSignals={signals}
+                  />
+                </div>
+              </div>
+
+              {/* Signal Ledger */}
+              <SignalLogTable
+                signals={signals}
+                onUpdateStatus={handleUpdateSignalStatus}
+                onDeleteSignal={handleDeleteSignal}
+                onInspectSignal={handleInspectSignal}
               />
-            </div>
-          </div>
-
-          {/* Signal Ledger */}
-          <SignalLogTable
-            signals={signals}
-            onUpdateStatus={handleUpdateSignalStatus}
-            onDeleteSignal={handleDeleteSignal}
-            onInspectSignal={handleInspectSignal}
-          />
+            </>
+          )}
         </div>
 
         {activeTab === 'feed' && (

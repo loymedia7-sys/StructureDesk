@@ -5,11 +5,14 @@ import {
   CandlestickSeries,
   ColorType,
   createChart,
+  CrosshairMode,
   LineSeries,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type ISeriesPrimitive,
   type SeriesType,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import {
@@ -19,6 +22,7 @@ import {
   Layers,
   Maximize2,
   Minimize2,
+  PanelLeft,
   PanelRightClose,
   PanelRightOpen,
   Redo2,
@@ -37,6 +41,7 @@ import {
   shiftVisibleLogicalRange,
 } from '../ict/chartState';
 import {
+  ALL_SYMBOLS,
   ALL_TIMEFRAMES,
   type Candle,
   type ICTEngineAnalysis,
@@ -44,6 +49,13 @@ import {
   type StructuredSetupPayload,
   type Timeframe,
 } from '../ict/types';
+import {
+  DEFAULT_MSNR_SETTINGS,
+  type MSNRAnalysisResult,
+  type MSNRChartOverlayConfig,
+  type MSNRLevel,
+  type MSNRSettings,
+} from '../msnr/types';
 import {
   createHistoryState,
   duplicateDrawing,
@@ -59,6 +71,12 @@ import {
   saveDefaultDrawingStyle,
   syncChartDrawings,
 } from '../drawing/storage';
+import {
+  applyTemplateToDrawing,
+  createDrawingTemplateFromStyle,
+  loadAllDrawingTemplates,
+  saveCustomDrawingTemplates,
+} from '../drawing/templates';
 import { isCursorTool, TOOL_BY_ID } from '../drawing/tools';
 import type {
   ActiveToolId,
@@ -67,10 +85,12 @@ import type {
   CoordinateProjector,
   DrawingHistoryState,
   DrawingStyle,
+  DrawingTemplate,
 } from '../drawing/types';
 import { DrawingToolbar } from './chart/DrawingToolbar';
 import { DrawingOverlaySVG } from './chart/DrawingOverlaySVG';
 import { DrawingPropertiesPanel } from './chart/DrawingPropertiesPanel';
+import { FloatingDrawingToolbar } from './chart/FloatingDrawingToolbar';
 import { ThemeToggleButton, useTheme, type ThemeMode } from '../context/ThemeContext';
 
 export interface OverlayVisibility {
@@ -100,6 +120,12 @@ interface SMCCandleChartProps {
   setup: StructuredSetupPayload | null;
   overlays: OverlayVisibility;
   onToggleOverlay?: (key: keyof OverlayVisibility) => void;
+  strategyMode?: 'smc' | 'msnr';
+  msnrAnalysis?: MSNRAnalysisResult | null;
+  msnrSettings?: MSNRSettings;
+  onToggleMSNROverlay?: (key: keyof MSNRChartOverlayConfig) => void;
+  selectedMSNRLevel?: MSNRLevel | null;
+  onSelectMSNRLevel?: (level: MSNRLevel | null) => void;
 }
 
 interface WebkitDocument extends Document {
@@ -111,7 +137,7 @@ interface WebkitElement extends HTMLElement {
   webkitRequestFullscreen?: () => Promise<void> | void;
 }
 
-const SYMBOLS: MarketSymbol[] = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'BTCUSDT'];
+const SYMBOLS: readonly MarketSymbol[] = ALL_SYMBOLS;
 
 const OVERLAY_TOGGLE_ITEMS: ReadonlyArray<{
   key: keyof OverlayVisibility;
@@ -122,6 +148,20 @@ const OVERLAY_TOGGLE_ITEMS: ReadonlyArray<{
   { key: 'structure', label: 'BOS/CHoCH' },
   { key: 'liquidity', label: 'Sweeps' },
   { key: 'dealingRange', label: 'OTE' },
+];
+
+const MSNR_OVERLAY_TOGGLE_ITEMS: ReadonlyArray<{
+  key: keyof MSNRChartOverlayConfig;
+  label: string;
+}> = [
+  { key: 'aLevels', label: 'A-Levels' },
+  { key: 'vLevels', label: 'V-Levels' },
+  { key: 'gapLevels', label: 'Gap Levels' },
+  { key: 'rbsSbr', label: 'RBS / SBR' },
+  { key: 'unfreshLevels', label: 'Unfresh Levels' },
+  { key: 'storylineBanner', label: 'Storyline' },
+  { key: 'signalLevels', label: 'Entry / SL / TP' },
+  { key: 'signalMarkers', label: 'Signal Markers' },
 ];
 
 const CHART_SERIES_TYPES: ReadonlyArray<{ id: ChartSeriesType; label: string }> = [
@@ -280,6 +320,12 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   setup,
   overlays,
   onToggleOverlay,
+  strategyMode = 'smc',
+  msnrAnalysis = null,
+  msnrSettings = DEFAULT_MSNR_SETTINGS,
+  onToggleMSNROverlay,
+  selectedMSNRLevel = null,
+  onSelectMSNRLevel,
 }) => {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -293,6 +339,13 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const analysisRef = useRef<ICTEngineAnalysis>(analysis);
   const setupRef = useRef<StructuredSetupPayload | null>(setup);
   const overlaysRef = useRef<OverlayVisibility>(overlays);
+  const strategyModeRef = useRef<'smc' | 'msnr'>(strategyMode);
+  const msnrAnalysisRef = useRef<MSNRAnalysisResult | null>(msnrAnalysis);
+  const msnrSettingsRef = useRef<MSNRSettings>(msnrSettings);
+  const selectedMSNRLevelRef = useRef<MSNRLevel | null>(selectedMSNRLevel);
+  const msnrHitTargetsRef = useRef<
+    Array<{ level: MSNRLevel; y: number; xStart: number; xEnd: number }>
+  >([]);
   const chartTypeRef = useRef<ChartSeriesType>('candlestick');
   const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
   const prevCandlesRef = useRef<Candle[]>([]);
@@ -301,6 +354,9 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const lastSyncedDrawingsRef = useRef<ChartDrawing[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const drawingsLoadedForKeyRef = useRef<string | null>(null);
+  const viewportListenersRef = useRef<Set<() => void>>(new Set());
+  const viewportPrimitiveRef = useRef<ISeriesPrimitive<Time> | null>(null);
+  const intervalSecRef = useRef<number>(timeframeSeconds(timeframe));
 
   const { theme } = useTheme();
   const themeRef = useRef<ThemeMode>(theme);
@@ -310,24 +366,37 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
   const [chartType, setChartType] = useState<ChartSeriesType>('candlestick');
-  const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({
+  const [surfaceSize, setSurfaceSize] = useState<{
+    width: number;
+    height: number;
+    plotRight: number;
+    plotBottom: number;
+  }>({
     width: 800,
     height: 480,
+    plotRight: 732,
+    plotBottom: 454,
   });
-  const [svgRenderTick, setSvgRenderTick] = useState(0);
   const [utcNow, setUtcNow] = useState(() => new Date().toISOString().slice(11, 19));
 
   // TradingView-style drawing state
   const [activeTool, setActiveTool] = useState<ActiveToolId>('crosshair');
   const [magnetEnabled, setMagnetEnabled] = useState(false);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
   const [allLocked, setAllLocked] = useState(false);
   const [allHidden, setAllHidden] = useState(false);
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<'settings' | 'tree'>('tree');
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
   const [defaultStyle, setDefaultStyle] = useState<DrawingStyle>(() =>
     loadDefaultDrawingStyle()
+  );
+  const [templates, setTemplates] = useState<DrawingTemplate[]>(() =>
+    loadAllDrawingTemplates(userId)
   );
   const [history, setHistory] = useState<DrawingHistoryState>(() => createHistoryState([]));
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -345,7 +414,24 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   analysisRef.current = analysis;
   setupRef.current = setup;
   overlaysRef.current = overlays;
+  strategyModeRef.current = strategyMode;
+  msnrAnalysisRef.current = msnrAnalysis;
+  msnrSettingsRef.current = msnrSettings;
+  selectedMSNRLevelRef.current = selectedMSNRLevel;
   chartTypeRef.current = chartType;
+  intervalSecRef.current = intervalSec;
+
+  // Reload custom templates when user changes
+  useEffect(() => {
+    setTemplates(loadAllDrawingTemplates(userId));
+  }, [userId]);
+
+  const subscribeViewportTick = useCallback((listener: () => void) => {
+    viewportListenersRef.current.add(listener);
+    return () => {
+      viewportListenersRef.current.delete(listener);
+    };
+  }, []);
 
   // Live UTC clock in fullscreen bottom status bar
   useEffect(() => {
@@ -371,10 +457,28 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     );
     if (width <= 0 || height <= 0) return;
 
+    let priceScaleW = 68;
+    let timeScaleH = 26;
+    try {
+      const psW = chart.priceScale('right').width();
+      if (Number.isFinite(psW) && psW > 0) priceScaleW = Math.ceil(psW);
+      const tsH = chart.timeScale().height();
+      if (Number.isFinite(tsH) && tsH > 0) timeScaleH = Math.ceil(tsH);
+    } catch {
+      // Fallback to defaults if chart is mid-init
+    }
+    const plotRight = Math.max(40, width - priceScaleW);
+    const plotBottom = Math.max(40, height - timeScaleH);
+
     setSurfaceSize((prev) =>
-      prev.width === width && prev.height === height ? prev : { width, height }
+      prev.width === width &&
+      prev.height === height &&
+      prev.plotRight === plotRight &&
+      prev.plotBottom === plotBottom
+        ? prev
+        : { width, height, plotRight, plotBottom }
     );
-    setSvgRenderTick((t) => (t + 1) % 1000000);
+    viewportListenersRef.current.forEach((listener) => listener());
 
     if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
       canvas.width = backingWidth;
@@ -395,13 +499,182 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const isLight = themeRef.current === 'light';
 
     const timeScale = chart.timeScale();
-    const rightEdgeX = Math.max(0, width - 72);
+    const rightEdgeX = plotRight;
     const lastTime =
       formingCandleRef.current?.time ?? currentCandles[currentCandles.length - 1]?.time;
     const lastX = lastTime
       ? timeScale.timeToCoordinate(lastTime as UTCTimestamp) ?? rightEdgeX
       : rightEdgeX;
 
+    // Reset MSNR level hit targets on each redraw
+    msnrHitTargetsRef.current = [];
+
+    // ─── MSNR STRATEGY OVERLAY MODE ───
+    if (strategyModeRef.current === 'msnr') {
+      const msnr = msnrAnalysisRef.current;
+      const cfg = msnrSettingsRef.current;
+      const vis = cfg.overlayVisibility;
+      const colors = cfg.colors;
+
+      if (msnr) {
+        const decimals = getSymbolContractSpec(msnr.symbol).decimals;
+        const chartLevels = msnr.chartLevels.slice(-36);
+        const selId = selectedMSNRLevelRef.current?.id ?? null;
+
+        for (const lvl of chartLevels) {
+          const isFlipped = lvl.flipType !== 'NONE';
+          const isFreshVisual = lvl.fresh || (isFlipped && lvl.freshSinceFlip);
+
+          if (isFlipped && !vis.rbsSbr) continue;
+          if (!isFlipped && lvl.type === 'A_LEVEL' && !vis.aLevels) continue;
+          if (!isFlipped && lvl.type === 'V_LEVEL' && !vis.vLevels) continue;
+          if (!isFlipped && (lvl.type === 'GAP_BULL' || lvl.type === 'GAP_BEAR') && !vis.gapLevels) {
+            continue;
+          }
+          if (!isFreshVisual && !vis.unfreshLevels) continue;
+
+          const y = series.priceToCoordinate(lvl.price);
+          if (y === null || y < 8 || y > height - 8) continue;
+
+          const rawX1 = timeScale.timeToCoordinate(lvl.formedTime as UTCTimestamp);
+          const x1 = rawX1 !== null ? Math.max(4, rawX1) : 12;
+          const x2 = rightEdgeX;
+          if (x2 <= x1 + 8) continue;
+
+          let strokeColor = colors.vLevelFresh;
+          if (lvl.flipType === 'RBS') {
+            strokeColor = colors.rbs;
+          } else if (lvl.flipType === 'SBR') {
+            strokeColor = colors.sbr;
+          } else if (lvl.type === 'A_LEVEL') {
+            strokeColor = isFreshVisual ? colors.aLevelFresh : colors.aLevelUnfresh;
+          } else if (lvl.type === 'V_LEVEL') {
+            strokeColor = isFreshVisual ? colors.vLevelFresh : colors.vLevelUnfresh;
+          } else if (lvl.type === 'GAP_BULL') {
+            strokeColor = colors.gapBull;
+          } else if (lvl.type === 'GAP_BEAR') {
+            strokeColor = colors.gapBear;
+          }
+
+          const isSelected = selId === lvl.id;
+          ctx.save();
+          ctx.strokeStyle = strokeColor;
+          ctx.globalAlpha = isSelected ? 1 : isFreshVisual ? 0.92 : 0.42;
+          ctx.lineWidth = isSelected ? 2.6 : isFreshVisual ? 1.85 : 1.0;
+          ctx.setLineDash(isFreshVisual ? [] : [5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Origin anchor dot at formed candle
+          if (rawX1 !== null && rawX1 >= 4 && rawX1 <= rightEdgeX) {
+            ctx.fillStyle = strokeColor;
+            ctx.beginPath();
+            ctx.arc(rawX1, y, isFreshVisual ? 3 : 2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Compact level label beside right end of line
+          const shortType =
+            lvl.flipType !== 'NONE'
+              ? lvl.flipType
+              : lvl.type === 'A_LEVEL'
+              ? 'A-RES'
+              : lvl.type === 'V_LEVEL'
+              ? 'V-SUP'
+              : lvl.type === 'GAP_BULL'
+              ? 'GAP-S'
+              : 'GAP-R';
+          const freshTag = isFreshVisual ? 'Fresh' : `${lvl.retestCount}x`;
+          const labelText = `${shortType} · ${freshTag} · ${lvl.price.toFixed(decimals)}`;
+          ctx.font = isFreshVisual
+            ? '600 10px "JetBrains Mono", monospace'
+            : '500 9.5px "JetBrains Mono", monospace';
+          const textW = ctx.measureText(labelText).width;
+          const labelX = Math.max(x1 + 4, rightEdgeX - textW - 10);
+          const labelY = y - 4;
+
+          ctx.globalAlpha = isSelected ? 0.95 : isFreshVisual ? 0.88 : 0.58;
+          ctx.fillStyle = isLight ? 'rgba(255,255,255,0.88)' : 'rgba(11,17,32,0.82)';
+          ctx.fillRect(labelX - 3, labelY - 10, textW + 6, 13);
+          ctx.fillStyle = strokeColor;
+          ctx.fillText(labelText, labelX, labelY);
+          ctx.restore();
+
+          msnrHitTargetsRef.current.push({ level: lvl, y, xStart: x1, xEnd: x2 });
+        }
+
+        // Storyline Direction Banner at top-left
+        if (vis.storylineBanner) {
+          const dir = msnr.storyline.higherTimeframeDirection;
+          const bannerColor =
+            dir === 'bullish' ? '#10B981' : dir === 'bearish' ? '#EF4444' : '#94A3B8';
+          const dailyTxt = msnr.storyline.dailyStoryline?.direction.toUpperCase() ?? 'N/A';
+          const h4Txt = msnr.storyline.h4Storyline?.direction.toUpperCase() ?? 'N/A';
+          const h1Txt = msnr.storyline.h1Confirmation?.direction.toUpperCase() ?? 'N/A';
+          const bannerText = `MSNR STORYLINE: ${dir.toUpperCase()}  |  1D ${dailyTxt} · 4H ${h4Txt} · 1H ${h1Txt}`;
+          ctx.save();
+          ctx.font = '600 10.5px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(bannerText).width;
+          ctx.fillStyle = isLight ? 'rgba(248,250,252,0.92)' : 'rgba(15,23,42,0.88)';
+          ctx.strokeStyle = bannerColor;
+          ctx.lineWidth = 1;
+          ctx.fillRect(10, 10, tw + 16, 22);
+          ctx.strokeRect(10, 10, tw + 16, 22);
+          ctx.fillStyle = bannerColor;
+          ctx.fillText(bannerText, 18, 25);
+          ctx.restore();
+        }
+
+        // BUY / SELL Signal Marker on confirmed bar
+        const sig = msnr.signal;
+        if (
+          vis.signalMarkers &&
+          (sig.action === 'BUY' || sig.action === 'SELL') &&
+          sig.confirmationCandleTime !== null &&
+          sig.entryPrice !== null
+        ) {
+          const mx =
+            timeScale.timeToCoordinate(sig.confirmationCandleTime as UTCTimestamp) ??
+            Math.max(40, lastX - 18);
+          const my = series.priceToCoordinate(sig.entryPrice);
+          if (my !== null) {
+            const isBuy = sig.action === 'BUY';
+            const markerColor = isBuy ? '#10B981' : '#EF4444';
+            ctx.save();
+            ctx.fillStyle = markerColor;
+            ctx.beginPath();
+            if (isBuy) {
+              ctx.moveTo(mx, my + 8);
+              ctx.lineTo(mx - 7, my + 20);
+              ctx.lineTo(mx + 7, my + 20);
+            } else {
+              ctx.moveTo(mx, my - 8);
+              ctx.lineTo(mx - 7, my - 20);
+              ctx.lineTo(mx + 7, my - 20);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            const tag = `MSNR ${sig.action} (${sig.qualityScore})`;
+            ctx.font = '700 10px "JetBrains Mono", monospace';
+            const tagW = ctx.measureText(tag).width;
+            const tx = Math.max(8, Math.min(rightEdgeX - tagW - 10, mx - tagW / 2));
+            const ty = isBuy ? my + 33 : my - 26;
+            ctx.fillStyle = markerColor;
+            ctx.fillRect(tx - 4, ty - 10, tagW + 8, 14);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(tag, tx, ty + 1);
+            ctx.restore();
+          }
+        }
+      }
+      return;
+    }
+
+    // ─── SMC / ICT OVERLAY MODE (Preserved intact) ───
     // 1. OTE Zone Band (62%-79%)
     if (currentOverlays.dealingRange && currentAnalysis.dealingRange) {
       const dr = currentAnalysis.dealingRange;
@@ -589,6 +862,19 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     });
 
     const series = createPrimarySeries(chart, chartTypeRef.current, spec.decimals);
+    const viewportPrimitive: ISeriesPrimitive<Time> = {
+      updateAllViews: () => {
+        if (!disposed) {
+          scheduleOverlayRedraw();
+        }
+      },
+    };
+    try {
+      series.attachPrimitive(viewportPrimitive);
+    } catch {
+      // Ignore if primitive attachment fails during teardown
+    }
+    viewportPrimitiveRef.current = viewportPrimitive;
     chartRef.current = chart;
     seriesRef.current = series;
 
@@ -645,11 +931,15 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       window.removeEventListener('orientationchange', handleWindowResize);
       resizeObserver.disconnect();
       try {
+        if (viewportPrimitiveRef.current && seriesRef.current) {
+          seriesRef.current.detachPrimitive(viewportPrimitiveRef.current);
+        }
         chart.timeScale().unsubscribeVisibleLogicalRangeChange(rangeSub);
         chart.unsubscribeCrosshairMove(crosshairHandler);
       } catch {
         // Ignore if already disposed
       }
+      viewportPrimitiveRef.current = null;
       chartRef.current = null;
       seriesRef.current = null;
       prevDatasetKeyRef.current = null;
@@ -672,12 +962,22 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
 
     const savedRange = chart.timeScale().getVisibleLogicalRange();
     try {
+      if (viewportPrimitiveRef.current) {
+        oldSeries.detachPrimitive(viewportPrimitiveRef.current);
+      }
       chart.removeSeries(oldSeries);
     } catch {
       // ignore
     }
 
     const nextSeries = createPrimarySeries(chart, chartType, spec.decimals);
+    if (viewportPrimitiveRef.current) {
+      try {
+        nextSeries.attachPrimitive(viewportPrimitiveRef.current);
+      } catch {
+        // ignore
+      }
+    }
     seriesRef.current = nextSeries;
 
     const src = candlesRef.current;
@@ -711,6 +1011,25 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       // ignore if chart disposed
     }
   }, [theme, scheduleOverlayRedraw]);
+
+  // 1d. Sync Lightweight Charts CrosshairMode with active tool (Crosshair vs Cursor) and Magnet OHLC
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const mode =
+      activeTool === 'cursor'
+        ? CrosshairMode.Hidden
+        : magnetEnabled
+        ? CrosshairMode.MagnetOHLC
+        : CrosshairMode.Normal;
+    try {
+      chart.applyOptions({
+        crosshair: { mode },
+      });
+    } catch {
+      // ignore if chart disposed
+    }
+  }, [activeTool, magnetEnabled]);
 
   // 2. Sync price precision when symbol changes
   useEffect(() => {
@@ -821,46 +1140,113 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     if (!series) return;
 
     const priceLines: IPriceLine[] = [];
-    if (setup) {
-      priceLines.push(
-        series.createPriceLine({
-          price: setup.entry_price,
-          color: '#38BDF8',
-          lineWidth: 1,
-          lineStyle: 0,
-          axisLabelVisible: true,
-          title: 'ENTRY',
-        }),
-        series.createPriceLine({
-          price: setup.stop_loss,
-          color: '#EF4444',
-          lineWidth: 1,
-          lineStyle: 2,
-          axisLabelVisible: true,
-          title: 'SL',
-        }),
-        series.createPriceLine({
-          price: setup.take_profit,
-          color: '#10B981',
-          lineWidth: 1,
-          lineStyle: 2,
-          axisLabelVisible: true,
-          title: 'TP',
-        })
-      );
-    }
 
-    if (overlays.dealingRange && analysis.dealingRange) {
-      priceLines.push(
-        series.createPriceLine({
-          price: analysis.dealingRange.equilibrium,
-          color: 'rgba(148, 163, 184, 0.55)',
-          lineWidth: 1,
-          lineStyle: 3,
-          axisLabelVisible: true,
-          title: 'EQ 50%',
-        })
-      );
+    if (strategyMode === 'msnr') {
+      const sig = msnrAnalysis?.signal;
+      if (
+        sig &&
+        (sig.action === 'BUY' || sig.action === 'SELL') &&
+        msnrSettings.overlayVisibility.signalLevels &&
+        sig.entryPrice !== null &&
+        sig.stopLoss !== null
+      ) {
+        priceLines.push(
+          series.createPriceLine({
+            price: sig.entryPrice,
+            color: msnrSettings.colors.entry,
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: `MSNR ${sig.action}`,
+          }),
+          series.createPriceLine({
+            price: sig.stopLoss,
+            color: msnrSettings.colors.stopLoss,
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: 'MSNR SL',
+          })
+        );
+        if (sig.tp1 !== null) {
+          priceLines.push(
+            series.createPriceLine({
+              price: sig.tp1,
+              color: msnrSettings.colors.takeProfit,
+              lineWidth: 1,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: 'TP1',
+            })
+          );
+        }
+        if (sig.tp2 !== null) {
+          priceLines.push(
+            series.createPriceLine({
+              price: sig.tp2,
+              color: msnrSettings.colors.takeProfit,
+              lineWidth: 1,
+              lineStyle: 3,
+              axisLabelVisible: true,
+              title: 'TP2',
+            })
+          );
+        }
+        if (sig.tp3 !== null) {
+          priceLines.push(
+            series.createPriceLine({
+              price: sig.tp3,
+              color: msnrSettings.colors.takeProfit,
+              lineWidth: 1,
+              lineStyle: 3,
+              axisLabelVisible: true,
+              title: 'TP3',
+            })
+          );
+        }
+      }
+    } else {
+      if (setup) {
+        priceLines.push(
+          series.createPriceLine({
+            price: setup.entry_price,
+            color: '#38BDF8',
+            lineWidth: 1,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: 'ENTRY',
+          }),
+          series.createPriceLine({
+            price: setup.stop_loss,
+            color: '#EF4444',
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: 'SL',
+          }),
+          series.createPriceLine({
+            price: setup.take_profit,
+            color: '#10B981',
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: 'TP',
+          })
+        );
+      }
+
+      if (overlays.dealingRange && analysis.dealingRange) {
+        priceLines.push(
+          series.createPriceLine({
+            price: analysis.dealingRange.equilibrium,
+            color: 'rgba(148, 163, 184, 0.55)',
+            lineWidth: 1,
+            lineStyle: 3,
+            axisLabelVisible: true,
+            title: 'EQ 50%',
+          })
+        );
+      }
     }
 
     return () => {
@@ -872,12 +1258,31 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         // Ignore if chart already disposed
       }
     };
-  }, [setup, overlays.dealingRange, analysis.dealingRange, chartType]);
+  }, [
+    strategyMode,
+    msnrAnalysis,
+    msnrSettings,
+    setup,
+    overlays.dealingRange,
+    analysis.dealingRange,
+    chartType,
+  ]);
 
-  // 6. Redraw SMC overlays & drawing overlay whenever dependencies or panel/fullscreen layout change
+  // 6. Redraw SMC/MSNR overlays & drawing overlay whenever dependencies or panel/fullscreen layout change
   useEffect(() => {
     scheduleOverlayRedraw();
-  }, [analysis, setup, overlays, isFullscreen, panelOpen, scheduleOverlayRedraw]);
+  }, [
+    strategyMode,
+    msnrAnalysis,
+    msnrSettings,
+    selectedMSNRLevel,
+    analysis,
+    setup,
+    overlays,
+    isFullscreen,
+    panelOpen,
+    scheduleOverlayRedraw,
+  ]);
 
   // 7. Load persisted drawings when (userId, symbol, timeframe) changes
   useEffect(() => {
@@ -1027,7 +1432,59 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     saveDefaultDrawingStyle(style);
   }, []);
 
-  // 10. Keyboard shortcuts: Undo, Redo, Delete, Duplicate, Escape
+  const handleApplyTemplate = useCallback(
+    (template: DrawingTemplate) => {
+      if (selectedDrawingId) {
+        const target = drawings.find((d) => d.id === selectedDrawingId);
+        if (target && !allLocked && !target.locked) {
+          handleUpdateDrawingById(selectedDrawingId, (d) =>
+            applyTemplateToDrawing(d, template)
+          );
+          return;
+        }
+      }
+      setDefaultStyle({ ...template.style });
+      saveDefaultDrawingStyle({ ...template.style });
+    },
+    [selectedDrawingId, drawings, allLocked, handleUpdateDrawingById]
+  );
+
+  const handleSaveTemplate = useCallback(
+    (name: string) => {
+      const sel = selectedDrawingId
+        ? drawings.find((d) => d.id === selectedDrawingId) ?? null
+        : null;
+      const created = createDrawingTemplateFromStyle({
+        name,
+        style: sel ? sel.style : defaultStyle,
+        toolType: sel ? sel.type : 'all',
+        fibLevels: sel?.fibLevels,
+        positionConfig: sel?.positionConfig,
+      });
+      setTemplates((prev) => {
+        const customOnly = [created, ...prev.filter((t) => !t.isBuiltIn)];
+        saveCustomDrawingTemplates(userId, customOnly);
+        return [...customOnly, ...prev.filter((t) => t.isBuiltIn)];
+      });
+    },
+    [selectedDrawingId, drawings, defaultStyle, userId]
+  );
+
+  const handleDeleteTemplate = useCallback(
+    (templateId: string) => {
+      setTemplates((prev) => {
+        const next = prev.filter((t) => t.id !== templateId || t.isBuiltIn);
+        saveCustomDrawingTemplates(
+          userId,
+          next.filter((t) => !t.isBuiltIn)
+        );
+        return next;
+      });
+    },
+    [userId]
+  );
+
+  // 10. Keyboard shortcuts: Undo, Redo, Delete, Duplicate, Escape, Alt+Tool shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1056,20 +1513,40 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       if (isEditingInput) return;
 
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      const lowerKey = e.key.toLowerCase();
+
+      if (mod && lowerKey === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
         return;
       }
-      if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+      if ((mod && lowerKey === 'y') || (mod && e.shiftKey && lowerKey === 'z')) {
         e.preventDefault();
         handleRedo();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'd' && selectedDrawingId) {
+      if (mod && lowerKey === 'd' && selectedDrawingId) {
         e.preventDefault();
         handleDuplicateDrawing(selectedDrawingId);
         return;
+      }
+      if (e.altKey && !mod) {
+        const altToolMap: Record<string, ActiveToolId> = {
+          t: 'trend_line',
+          h: 'horizontal_line',
+          j: 'horizontal_ray',
+          v: 'vertical_line',
+          c: 'parallel_channel',
+          r: 'rectangle',
+          f: 'fib_retracement',
+          b: 'brush',
+        };
+        const mapped = altToolMap[lowerKey];
+        if (mapped) {
+          e.preventDefault();
+          setActiveTool(mapped);
+          return;
+        }
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
         const sel = drawings.find((d) => d.id === selectedDrawingId);
@@ -1182,9 +1659,14 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     }
   };
 
-  // Build CoordinateProjector backed by Lightweight Charts APIs + offscreen extrapolation
+  // Build stable CoordinateProjector backed by Lightweight Charts APIs + ref-based offscreen extrapolation
+  // (never recreated on live ticks so SVG event listeners remain stable at 60fps)
   const projector: CoordinateProjector = useMemo(() => {
-    const allBars = formingCandle ? [...candles, formingCandle] : candles;
+    const getAllBars = () => {
+      const closed = candlesRef.current;
+      const forming = formingCandleRef.current;
+      return forming ? [...closed, forming] : closed;
+    };
 
     const rawTimeToX = (t: number): number | null => {
       const chart = chartRef.current;
@@ -1203,10 +1685,18 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     return {
       width: surfaceSize.width,
       height: surfaceSize.height,
+      plotRight: surfaceSize.plotRight,
+      plotBottom: surfaceSize.plotBottom,
       timeToX: (time: number) =>
-        projectTimeToXWithExtrapolation(time, allBars, intervalSec, rawTimeToX),
+        projectTimeToXWithExtrapolation(time, getAllBars(), intervalSecRef.current, rawTimeToX),
       xToTime: (x: number) =>
-        unprojectXToTimeWithExtrapolation(x, allBars, intervalSec, rawXToTime, rawTimeToX),
+        unprojectXToTimeWithExtrapolation(
+          x,
+          getAllBars(),
+          intervalSecRef.current,
+          rawXToTime,
+          rawTimeToX
+        ),
       priceToY: (price: number) => {
         const series = seriesRef.current;
         if (!series) return null;
@@ -1220,7 +1710,14 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         return p === null ? null : Number(p);
       },
     };
-  }, [candles, formingCandle, intervalSec, surfaceSize.width, surfaceSize.height]);
+  }, [surfaceSize.width, surfaceSize.height, surfaceSize.plotRight, surfaceSize.plotBottom]);
+
+  // Resize Lightweight Charts cleanly when toolbar collapses/expands
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      resizeChartToContainer();
+    });
+  }, [toolbarCollapsed, resizeChartToContainer]);
 
   const activeBar = hoverCandle ?? latest;
   const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
@@ -1241,10 +1738,26 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           : 'relative flex flex-col overflow-hidden rounded-md border border-slate-800 bg-[#0B1120]'
       }
     >
-      {/* TOP BAR: Symbol, Fullscreen Timeframe Selector, Chart Type, Indicators, Undo/Redo, Save, Fullscreen */}
+      {/* TOP BAR: Toolbar Toggle, Symbol, Fullscreen Timeframe Selector, Chart Type, Indicators, Undo/Redo, Save, Fullscreen */}
       <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-slate-800/90 bg-[#0F172A]/95 px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-slate-300 shrink-0">
-        {/* Left: Symbol + Timeframe Selector + OHLC */}
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+        {/* Left: Drawing Toolbar Toggle + Symbol + Timeframe Selector + OHLC */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+          <button
+            type="button"
+            onClick={() => setToolbarCollapsed((c) => !c)}
+            aria-pressed={!toolbarCollapsed}
+            aria-label={toolbarCollapsed ? 'Show drawing toolbar' : 'Hide drawing toolbar'}
+            title={toolbarCollapsed ? 'Show drawing toolbar' : 'Hide drawing toolbar'}
+            data-testid="topbar-toggle-toolbar-btn"
+            className={`inline-flex items-center justify-center rounded border p-1 transition-colors ${
+              !toolbarCollapsed
+                ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-400 hover:border-slate-600 hover:text-white'
+            }`}
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
+
           {isFullscreen && onSelectSymbol ? (
             <select
               aria-label="Select symbol in fullscreen"
@@ -1379,38 +1892,56 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             </div>
           )}
 
-          {/* SMC Indicators dropdown in fullscreen */}
-          {isFullscreen && onToggleOverlay && (
+          {/* Strategy Indicators dropdown in fullscreen (SMC or MSNR) */}
+          {isFullscreen && ((strategyMode === 'smc' && onToggleOverlay) || (strategyMode === 'msnr' && onToggleMSNROverlay)) && (
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setIndicatorsOpen((prev) => !prev)}
                 aria-expanded={indicatorsOpen}
-                aria-label="Toggle SMC indicators"
+                aria-label={strategyMode === 'msnr' ? 'Toggle MSNR overlays' : 'Toggle SMC indicators'}
                 className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/50 hover:text-sky-300"
               >
                 <Layers className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Indicators</span>
+                <span className="hidden sm:inline">
+                  {strategyMode === 'msnr' ? 'MSNR Layers' : 'Indicators'}
+                </span>
               </button>
               {indicatorsOpen && (
-                <div className="absolute right-0 top-full mt-1 z-50 w-44 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-1.5">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-1.5">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    SMC Overlays
+                    {strategyMode === 'msnr' ? 'MSNR Overlays' : 'SMC Overlays'}
                   </div>
-                  {OVERLAY_TOGGLE_ITEMS.map(({ key, label }) => (
-                    <label
-                      key={key}
-                      className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer py-0.5"
-                    >
-                      <span>{label}</span>
-                      <input
-                        type="checkbox"
-                        checked={overlays[key]}
-                        onChange={() => onToggleOverlay(key)}
-                        className="rounded border-slate-700 bg-[#0B1120] text-sky-400"
-                      />
-                    </label>
-                  ))}
+                  {strategyMode === 'msnr' && onToggleMSNROverlay
+                    ? MSNR_OVERLAY_TOGGLE_ITEMS.map(({ key, label }) => (
+                        <label
+                          key={key}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer py-0.5"
+                        >
+                          <span>{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={msnrSettings.overlayVisibility[key]}
+                            onChange={() => onToggleMSNROverlay(key)}
+                            className="rounded border-slate-700 bg-[#0B1120] text-sky-400"
+                          />
+                        </label>
+                      ))
+                    : onToggleOverlay &&
+                      OVERLAY_TOGGLE_ITEMS.map(({ key, label }) => (
+                        <label
+                          key={key}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer py-0.5"
+                        >
+                          <span>{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={overlays[key]}
+                            onChange={() => onToggleOverlay(key)}
+                            className="rounded border-slate-700 bg-[#0B1120] text-sky-400"
+                          />
+                        </label>
+                      ))}
                 </div>
               )}
             </div>
@@ -1547,15 +2078,17 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         className={
           isFullscreen
             ? 'relative flex flex-1 min-h-0 w-full overflow-hidden'
-            : 'relative flex h-[480px] w-full overflow-hidden'
+            : 'relative flex h-[480px] sm:h-[520px] w-full overflow-hidden'
         }
       >
-        {/* LEFT: Vertical Drawing Toolbar (always accessible in normal AND fullscreen modes) */}
+        {/* LEFT: Vertical Drawing Toolbar (collapsible on mobile/tablet/desktop) */}
         <DrawingToolbar
           activeTool={activeTool}
           onSelectTool={setActiveTool}
           magnetEnabled={magnetEnabled}
           onToggleMagnet={() => setMagnetEnabled((m) => !m)}
+          stayInDrawingMode={stayInDrawingMode}
+          onToggleStayInDrawingMode={() => setStayInDrawingMode((s) => !s)}
           allLocked={allLocked}
           onToggleLockAll={() => setAllLocked((l) => !l)}
           allHidden={allHidden}
@@ -1566,19 +2099,99 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           onRedo={handleRedo}
           drawingCount={drawings.length}
           onDeleteAll={handleDeleteAllDrawings}
+          templates={templates}
+          hasSelectedDrawing={Boolean(selectedDrawing)}
+          onApplyTemplate={handleApplyTemplate}
+          onSaveTemplate={handleSaveTemplate}
+          onDeleteTemplate={handleDeleteTemplate}
           compact={!isFullscreen}
+          collapsed={toolbarCollapsed}
+          onToggleCollapse={() => setToolbarCollapsed((c) => !c)}
         />
 
-        {/* CENTER: Lightweight Charts Canvas + SMC Canvas + Independent Interactive SVG Drawing Layer */}
+        {/* CENTER: Lightweight Charts Canvas + SMC/MSNR Canvas + Floating Toolbar + Interactive SVG Drawing Layer */}
         <div
           className="relative flex-1 min-w-0 h-full overflow-hidden"
           data-testid="smc-chart-surface"
+          onClick={(e) => {
+            if (strategyMode !== 'msnr' || !isCursorTool(activeTool) || !onSelectMSNRLevel) {
+              return;
+            }
+            const rect = e.currentTarget.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            let best: MSNRLevel | null = null;
+            let bestDist = 9;
+            for (const hit of msnrHitTargetsRef.current) {
+              if (x >= hit.xStart - 6 && x <= hit.xEnd + 6) {
+                const dist = Math.abs(y - hit.y);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  best = hit.level;
+                }
+              }
+            }
+            onSelectMSNRLevel(best);
+          }}
         >
-          <div ref={containerRef} className="h-full w-full" />
+          <div
+            ref={containerRef}
+            onPointerDown={() => {
+              if (isCursorTool(activeTool) && selectedDrawingId) {
+                setSelectedDrawingId(null);
+              }
+            }}
+            className={`h-full w-full ${
+              activeTool === 'cursor'
+                ? 'cursor-default'
+                : activeTool === 'crosshair'
+                ? 'cursor-crosshair'
+                : ''
+            }`}
+          />
           <canvas
             ref={canvasRef}
             className="pointer-events-none absolute inset-0 z-10"
           />
+
+          {/* TradingView-style Floating Quick-Action Toolbar for selected drawing */}
+          {selectedDrawing && (
+            <FloatingDrawingToolbar
+              drawing={selectedDrawing}
+              allLocked={allLocked}
+              templates={templates}
+              onUpdateStyle={(patch) =>
+                handleUpdateDrawingById(selectedDrawing.id, (d) => ({
+                  ...d,
+                  style: { ...d.style, ...patch },
+                  updatedAt: Date.now(),
+                }))
+              }
+              onToggleLock={() =>
+                handleUpdateDrawingById(selectedDrawing.id, (d) => ({
+                  ...d,
+                  locked: !d.locked,
+                  updatedAt: Date.now(),
+                }))
+              }
+              onToggleVisible={() =>
+                handleUpdateDrawingById(selectedDrawing.id, (d) => ({
+                  ...d,
+                  visible: !d.visible,
+                  updatedAt: Date.now(),
+                }))
+              }
+              onDuplicate={() => handleDuplicateDrawing(selectedDrawing.id)}
+              onDelete={() => handleDeleteDrawing(selectedDrawing.id)}
+              onOpenSettings={() => {
+                setPanelTab('settings');
+                setPanelOpen(true);
+              }}
+              onApplyTemplate={handleApplyTemplate}
+              onSaveTemplate={handleSaveTemplate}
+            />
+          )}
+
           {/* StructureDesk Brand Logo Badge (replaces default TradingView TV attribution icon) */}
           <div
             aria-hidden="true"
@@ -1595,9 +2208,83 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               className="h-4 w-auto object-contain opacity-90"
             />
           </div>
+
+          {/* Interactive Clicked MSNR Level Inspector Popover */}
+          {strategyMode === 'msnr' && selectedMSNRLevel && (
+            <div
+              onClick={(ev) => ev.stopPropagation()}
+              data-testid="msnr-level-inspector"
+              className="absolute right-20 top-10 z-30 w-72 rounded-md border border-slate-700 bg-[#0F172A]/95 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-sm"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
+                <div className="font-mono font-semibold text-slate-100">
+                  {selectedMSNRLevel.flipType !== 'NONE'
+                    ? `${selectedMSNRLevel.flipType} Flip`
+                    : selectedMSNRLevel.type.replace('_LEVEL', '-Level').replace('_', ' ')}{' '}
+                  · {selectedMSNRLevel.timeframe}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectMSNRLevel?.(null)}
+                  className="text-slate-400 hover:text-white text-[11px] font-mono px-1"
+                >
+                  ESC
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-y-1.5 text-[11px] font-mono tabular-nums">
+                <span className="text-slate-400">Price</span>
+                <span className="text-right text-slate-100">
+                  {selectedMSNRLevel.price.toFixed(spec.decimals)}
+                </span>
+                <span className="text-slate-400">Original Role</span>
+                <span className="text-right uppercase text-slate-300">
+                  {selectedMSNRLevel.originalRole}
+                </span>
+                <span className="text-slate-400">Current Role</span>
+                <span
+                  className={`text-right uppercase font-semibold ${
+                    selectedMSNRLevel.currentRole === 'support'
+                      ? 'text-emerald-400'
+                      : 'text-rose-400'
+                  }`}
+                >
+                  {selectedMSNRLevel.currentRole}
+                </span>
+                <span className="text-slate-400">Freshness</span>
+                <span className="text-right text-sky-300">
+                  {selectedMSNRLevel.fresh
+                    ? 'Fresh (0 touches)'
+                    : selectedMSNRLevel.flipType !== 'NONE' && selectedMSNRLevel.freshSinceFlip
+                    ? `Fresh ${selectedMSNRLevel.flipType}`
+                    : `Unfresh (${selectedMSNRLevel.retestCount}x)`}
+                </span>
+                <span className="text-slate-400">Formed</span>
+                <span className="text-right text-slate-300">
+                  {new Date(selectedMSNRLevel.formedTime * 1000).toISOString().slice(5, 16).replace('T', ' ')}
+                </span>
+              </div>
+              {selectedMSNRLevel.history.length > 0 && (
+                <div className="mt-2.5 border-t border-slate-800 pt-2 space-y-1 max-h-28 overflow-y-auto">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Level History
+                  </div>
+                  {selectedMSNRLevel.history.map((h, idx) => (
+                    <div
+                      key={`${h.event}-${h.time}-${idx}`}
+                      className="text-[10.5px] text-slate-300 leading-snug"
+                    >
+                      <span className="font-mono text-sky-400">{h.event}</span> · {h.note}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <DrawingOverlaySVG
             projector={projector}
-            renderTick={svgRenderTick}
+            subscribeViewportTick={subscribeViewportTick}
+            theme={theme}
             symbol={symbol}
             timeframe={timeframe}
             uid={userId || 'local'}
@@ -1608,6 +2295,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             allHidden={allHidden}
             allLocked={allLocked}
             magnetEnabled={magnetEnabled}
+            stayInDrawingMode={stayInDrawingMode}
             activeTool={activeTool}
             selectedDrawingId={selectedDrawingId}
             defaultStyle={defaultStyle}
@@ -1622,6 +2310,8 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             onCreateDrawing={handleCreateDrawing}
             onUpdateDrawingLive={handleUpdateDrawingLive}
             onCommitDrawingLive={handleCommitDrawingLive}
+            onUpdateDrawingById={handleUpdateDrawingById}
+            onDuplicateDrawing={handleDuplicateDrawing}
             onDeleteDrawing={handleDeleteDrawing}
             onResetToCrosshair={() => setActiveTool('crosshair')}
           />
@@ -1640,6 +2330,10 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             onDuplicateDrawing={handleDuplicateDrawing}
             onDeleteDrawing={handleDeleteDrawing}
             onSaveDefaultStyle={handleSaveDefaultStyle}
+            templates={templates}
+            onApplyTemplate={handleApplyTemplate}
+            onSaveTemplate={handleSaveTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
             decimals={spec.decimals}
           />
         )}
@@ -1657,6 +2351,11 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           {magnetEnabled && (
             <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-amber-300">
               MAGNET
+            </span>
+          )}
+          {stayInDrawingMode && (
+            <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-sky-300">
+              STAY
             </span>
           )}
           {allLocked && (

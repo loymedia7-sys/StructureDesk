@@ -315,6 +315,8 @@ export const RiskRulesView: React.FC<RiskRulesViewProps> = ({
                 <option value="GBPUSD">GBPUSD</option>
                 <option value="USDJPY">USDJPY</option>
                 <option value="BTCUSDT">BTCUSDT</option>
+                <option value="US500">US500</option>
+                <option value="NAS100">NAS100</option>
               </select>
             </div>
             <div>

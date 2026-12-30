@@ -141,9 +141,24 @@ export interface PositionMetrics {
   valid: boolean;
 }
 
+export interface DrawingTemplate {
+  id: string;
+  name: string;
+  category?: DrawingToolCategory | 'all';
+  toolType?: DrawingType | 'all';
+  style: DrawingStyle;
+  fibLevels?: FibLevelConfig[];
+  positionConfig?: PositionConfig;
+  isBuiltIn?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface CoordinateProjector {
   width: number;
   height: number;
+  plotRight: number;
+  plotBottom: number;
   timeToX: (time: number) => number | null;
   xToTime: (x: number) => number | null;
   priceToY: (price: number) => number | null;

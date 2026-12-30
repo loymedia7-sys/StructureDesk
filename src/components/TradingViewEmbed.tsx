@@ -29,6 +29,10 @@ function mapToTradingViewSymbol(symbol: MarketSymbol): string {
       return 'OANDA:USDJPY';
     case 'BTCUSDT':
       return 'BINANCE:BTCUSDT';
+    case 'US500':
+      return 'OANDA:SPX500USD';
+    case 'NAS100':
+      return 'OANDA:NAS100USD';
   }
 }
 

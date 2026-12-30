@@ -111,6 +111,69 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "uid", "symbol", "timeframe", "type", "name", "group", "anchors", "style", "text", "visible", "locked", "createdAt", "updatedAt"]
+    },
+    "MSNRSignalRecord": {
+      "title": "MSNRSignalRecord",
+      "description": "Confirmed MSNR trading signal saved to user historical ledger",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "setupId": { "type": "string", "maxLength": 128 },
+        "strategy": { "type": "string", "enum": ["MSNR"] },
+        "source": { "type": "string", "enum": ["live", "backtest"] },
+        "symbol": { "type": "string", "maxLength": 16 },
+        "action": { "type": "string", "enum": ["BUY", "SELL"] },
+        "analysisTimeframe": { "type": "string", "maxLength": 8 },
+        "storylineTimeframe": { "type": "string", "maxLength": 8 },
+        "entryConfirmationTimeframe": { "type": "string", "maxLength": 8 },
+        "storylineDirection": { "type": "string", "enum": ["bullish", "bearish", "neutral"] },
+        "levelType": { "type": "string", "maxLength": 20 },
+        "levelFlip": { "type": "string", "maxLength": 10 },
+        "levelFresh": { "type": "boolean" },
+        "levelPrice": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "tp1": { "type": "number" },
+        "tp2": { "type": "number" },
+        "tp3": { "type": "number" },
+        "rrRatio": { "type": "number" },
+        "qualityScore": { "type": "number" },
+        "qualityLabel": { "type": "string", "maxLength": 32 },
+        "lifecycleStatus": { "type": "string", "maxLength": 40 },
+        "session": { "type": "string", "maxLength": 32 },
+        "confirmationTime": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "outcome": { "type": "string", "maxLength": 24 },
+        "realizedR": { "type": "number" }
+      },
+      "required": ["id", "uid", "setupId", "strategy", "source", "symbol", "action", "analysisTimeframe", "storylineTimeframe", "entryConfirmationTimeframe", "storylineDirection", "levelType", "levelFlip", "levelFresh", "levelPrice", "entryPrice", "stopLoss", "tp1", "tp2", "tp3", "rrRatio", "qualityScore", "qualityLabel", "lifecycleStatus", "session", "confirmationTime", "createdAt", "updatedAt"]
+    },
+    "MSNRUserSettings": {
+      "title": "MSNRUserSettings",
+      "description": "User-configurable MSNR strategy engine parameters and color settings",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "analysisTimeframe": { "type": "string", "maxLength": 8 },
+        "storylineTimeframe": { "type": "string", "maxLength": 8 },
+        "entryConfirmationTimeframe": { "type": "string", "maxLength": 8 },
+        "timeframePairs": { "type": "array" },
+        "minSetupScore": { "type": "number" },
+        "minRR": { "type": "number" },
+        "atrPeriod": { "type": "number" },
+        "atrSafetyBuffer": { "type": "number" },
+        "gapStrengthThreshold": { "type": "number" },
+        "requireFreshLevel": { "type": "boolean" },
+        "maxRetestsAllowed": { "type": "number" },
+        "levelTouchToleranceAtr": { "type": "number" },
+        "signalNotifications": { "type": "boolean" },
+        "overlayVisibility": { "type": "object" },
+        "colors": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "analysisTimeframe", "storylineTimeframe", "entryConfirmationTimeframe", "minSetupScore", "minRR", "updatedAt"]
     }
   },
   "firestore": {
@@ -121,6 +184,14 @@
     "/users/{userId}/chartDrawings/{drawingId}": {
       "schema": { "$ref": "#/entities/ChartDrawing" },
       "description": "User technical analysis chart drawings scoped by symbol and timeframe"
+    },
+    "/users/{userId}/msnrSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/MSNRSignalRecord" },
+      "description": "User MSNR confirmed historical signal ledger"
+    },
+    "/users/{userId}/msnrSettings/{docId}": {
+      "schema": { "$ref": "#/entities/MSNRUserSettings" },
+      "description": "User MSNR strategy configuration and visual preferences"
     },
     "/events/{eventId}": {
       "schema": { "$ref": "#/entities/Event" },

@@ -18,6 +18,7 @@ export interface DrawingToolDefinition {
   category: DrawingToolCategory;
   creationMode?: CreationMode;
   defaultText?: string;
+  shortcut?: string;
   hint: string;
 }
 
@@ -115,6 +116,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'Trend',
         category: 'trend',
         creationMode: 'two-point',
+        shortcut: 'Alt+T',
         hint: 'Click & drag or click two points to draw a trend line',
       },
       {
@@ -139,6 +141,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'H-Line',
         category: 'trend',
         creationMode: 'single',
+        shortcut: 'Alt+H',
         hint: 'Click a price level to place a horizontal line',
       },
       {
@@ -147,6 +150,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'H-Ray',
         category: 'trend',
         creationMode: 'single',
+        shortcut: 'Alt+J',
         hint: 'Click a candle & price to project a horizontal ray right',
       },
       {
@@ -155,6 +159,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'V-Line',
         category: 'trend',
         creationMode: 'single',
+        shortcut: 'Alt+V',
         hint: 'Click a timestamp to place a vertical session marker',
       },
       {
@@ -171,7 +176,8 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'Chan',
         category: 'trend',
         creationMode: 'three-point',
-        hint: 'Set base line (2 points), then click 3rd point for channel width',
+        shortcut: 'Alt+C',
+        hint: 'Draw base line (2 points), then click 3rd point for channel width',
       },
     ],
   },
@@ -185,6 +191,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'Fib',
         category: 'fibonacci',
         creationMode: 'two-point',
+        shortcut: 'Alt+F',
         hint: 'Drag from swing high to swing low (or low to high)',
       },
       {
@@ -231,6 +238,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'Rect',
         category: 'shapes',
         creationMode: 'two-point',
+        shortcut: 'Alt+R',
         hint: 'Click & drag to highlight a supply/demand or POI zone',
       },
       {
@@ -287,6 +295,7 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
         shortLabel: 'Brush',
         category: 'shapes',
         creationMode: 'freehand',
+        shortcut: 'Alt+B',
         hint: 'Press and drag freely to sketch on the chart',
       },
       {
@@ -313,12 +322,12 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
     tools: [
       {
         id: 'text',
-        label: 'Text',
+        label: 'Text Annotation',
         shortLabel: 'Text',
         category: 'annotations',
         creationMode: 'single',
         defaultText: 'Structure Note',
-        hint: 'Click to place editable chart text',
+        hint: 'Click to place editable text annotation on the chart',
       },
       {
         id: 'note',
@@ -364,8 +373,8 @@ export const TOOL_CATEGORIES: ReadonlyArray<{
       },
       {
         id: 'date_price_range',
-        label: 'Date & Price Range',
-        shortLabel: 'DP-Rng',
+        label: 'Price and Date Range',
+        shortLabel: 'PD-Rng',
         category: 'annotations',
         creationMode: 'two-point',
         hint: 'Drag across candles to measure both price and duration',

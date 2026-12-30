@@ -19,6 +19,9 @@ export function getSymbolContractSpec(symbol: MarketSymbol): {
       return { pipSize: 0.01, decimals: 3, unitsPerLot: 100_000, pipValuePerStandardLot: 9.1 };
     case 'BTCUSDT':
       return { pipSize: 1.0, decimals: 2, unitsPerLot: 1, pipValuePerStandardLot: 1 };
+    case 'US500':
+    case 'NAS100':
+      return { pipSize: 0.25, decimals: 2, unitsPerLot: 1, pipValuePerStandardLot: 1 };
     case 'EURUSD':
     case 'GBPUSD':
     default:
