@@ -44,6 +44,7 @@ html.light .bg-\[\#030605\] {
 
 html.light .bg-\[\#0B1120\],
 html.light .bg-\[\#0B1120\]\/95,
+html.light .bg-\[\#0B1120\]\/80,
 html.light .bg-\[\#0B1120\]\/70,
 html.light .bg-\[\#0B1120\]\/50,
 html.light .bg-\[\#0A100D\],
@@ -53,7 +54,8 @@ html.light .bg-\[\#101813\]\/95 {
 }
 
 html.light .bg-\[\#0D1424\],
-html.light .bg-\[\#0D1424\]\/95 {
+html.light .bg-\[\#0D1424\]\/95,
+html.light .bg-\[\#0D1424\]\/70 {
   background-color: #f8fafc !important;
 }
 
@@ -73,7 +75,8 @@ html.light .bg-slate-950 {
 }
 
 html.light .bg-slate-800,
-html.light .bg-slate-800\/80 {
+html.light .bg-slate-800\/80,
+html.light .bg-slate-800\/60 {
   background-color: #e2e8f0 !important;
 }
 
@@ -107,6 +110,7 @@ html.light .text-slate-500 {
   color: #64748b !important;
 }
 
+html.light .text-sky-200,
 html.light .text-sky-300,
 html.light .text-sky-400 {
   color: #0284c7 !important;
@@ -117,14 +121,30 @@ html.light .text-emerald-400 {
   color: #059669 !important;
 }
 
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #e11d48 !important;
+}
+
 html.light .text-amber-200,
-html.light .text-amber-300 {
+html.light .text-amber-300,
+html.light .text-amber-400 {
   color: #b45309 !important;
 }
 
+html.light .bg-amber-950\/20,
+html.light .bg-amber-950\/25,
 html.light .bg-amber-950\/30,
 html.light .bg-amber-950\/35 {
   background-color: #fef3c7 !important;
+}
+
+html.light .bg-emerald-950\/20 {
+  background-color: #d1fae5 !important;
+}
+
+html.light .bg-rose-950\/20 {
+  background-color: #ffe4e6 !important;
 }
 
 html.light .bg-sky-950\/30 {

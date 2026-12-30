@@ -92,6 +92,33 @@ import { DrawingOverlaySVG } from './chart/DrawingOverlaySVG';
 import { DrawingPropertiesPanel } from './chart/DrawingPropertiesPanel';
 import { FloatingDrawingToolbar } from './chart/FloatingDrawingToolbar';
 import { ThemeToggleButton, useTheme, type ThemeMode } from '../context/ThemeContext';
+import {
+  buildFootprintCandles,
+  computeCVDSeries,
+  computeVolumeProfile,
+  detectOrderFlowSignals,
+  evaluateOrderFlowMSNRConfluence,
+} from '../orderflow/engine';
+import {
+  loadOrderFlowSettings,
+  saveOrderFlowSettings,
+} from '../orderflow/storage';
+import type {
+  CVDResult,
+  FootprintResult,
+  HeatmapBucketSnapshot,
+  OrderFlowApiResponse,
+  OrderFlowSettings,
+  OrderFlowSignal,
+  TradeTick,
+  VolumeProfileResult,
+} from '../orderflow/types';
+import { drawOrderFlowCanvas } from './orderflow/drawOrderFlowCanvas';
+import { OrderFlowMenu } from './orderflow/OrderFlowMenu';
+import { DOMPanel } from './orderflow/DOMPanel';
+import { CVDPanel } from './orderflow/CVDPanel';
+import { OrderFlowConfluencePanel } from './orderflow/OrderFlowConfluencePanel';
+import { DataQualityBadge } from './orderflow/DataQualityBadge';
 
 export interface OverlayVisibility {
   fvg: boolean;
@@ -402,11 +429,253 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
+  // Order Flow state (strictly data-honest: real exchange vs proxy vs estimated OHLCV vs unavailable)
+  const [orderFlowSettings, setOrderFlowSettings] = useState<OrderFlowSettings>(() =>
+    loadOrderFlowSettings()
+  );
+  const [orderFlowData, setOrderFlowData] = useState<OrderFlowApiResponse | null>(null);
+  const [orderFlowLoading, setOrderFlowLoading] = useState(false);
+  const [accumulatedTrades, setAccumulatedTrades] = useState<TradeTick[]>([]);
+  const [heatmapSnapshots, setHeatmapSnapshots] = useState<HeatmapBucketSnapshot[]>([]);
+  const [visibleTimeRange, setVisibleTimeRange] = useState<{
+    fromTime: number;
+    toTime: number;
+  } | null>(null);
+  const [cvdManualResetTime, setCvdManualResetTime] = useState<number | null>(null);
+
+  const updateOrderFlowSettings = useCallback(
+    (updater: (prev: OrderFlowSettings) => OrderFlowSettings) => {
+      setOrderFlowSettings((prev) => {
+        const next = updater(prev);
+        saveOrderFlowSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
   const drawings = history.present;
   const isFullscreen = isNativeFullscreen || isFallbackFullscreen;
   const spec = getSymbolContractSpec(symbol);
   const intervalSec = timeframeSeconds(timeframe);
   const latest = formingCandle ?? candles[candles.length - 1];
+  const isReplayFeed = Boolean(
+    feedProvider && /replay|synthetic|closed-candle/i.test(feedProvider)
+  );
+
+  const anyOrderFlowActive =
+    orderFlowSettings.views.footprint ||
+    orderFlowSettings.views.volumeProfile ||
+    orderFlowSettings.views.cvd ||
+    orderFlowSettings.views.dom ||
+    orderFlowSettings.views.liquidityHeatmap ||
+    orderFlowSettings.views.signals ||
+    orderFlowSettings.views.confluence;
+
+  const allBars = useMemo(() => {
+    if (
+      formingCandle &&
+      (candles.length === 0 || formingCandle.time > candles[candles.length - 1].time)
+    ) {
+      return [...candles, formingCandle];
+    }
+    return candles;
+  }, [candles, formingCandle]);
+
+  const effectiveTrades = isReplayFeed ? [] : accumulatedTrades;
+  const effectiveTradesQuality = isReplayFeed
+    ? ('unavailable' as const)
+    : orderFlowData?.tradesQuality ?? ('unavailable' as const);
+  const effectiveTradesProvider = isReplayFeed
+    ? feedProvider || 'Historical Replay'
+    : orderFlowData?.tradesProvider ?? 'Order Flow Feed';
+  const effectiveTradesUnavailableReason = isReplayFeed
+    ? 'Live exchange trade-level bid/ask order flow is not available during Historical Replay.'
+    : orderFlowData?.tradesUnavailableReason;
+
+  const effectiveKlineBuyVolumes = useMemo(() => {
+    if (isReplayFeed) return [];
+    if (orderFlowData && orderFlowData.klineBuyVolumes.length > 0) {
+      return orderFlowData.klineBuyVolumes;
+    }
+    // Also honor real takerBuyBaseAssetVolume embedded directly on Binance candles
+    return allBars
+      .filter((c) => typeof c.buyVolume === 'number' && Number.isFinite(c.buyVolume))
+      .map((c) => ({
+        time: c.time,
+        totalVolume: c.volume,
+        buyVolume: c.buyVolume as number,
+      }));
+  }, [isReplayFeed, orderFlowData, allBars]);
+
+  const effectiveKlineBuyVolQuality = useMemo(() => {
+    if (isReplayFeed) return 'unavailable' as const;
+    if (orderFlowData && orderFlowData.klineBuyVolumes.length > 0) {
+      return orderFlowData.klineBuyVolQuality;
+    }
+    if (effectiveKlineBuyVolumes.length > 0 && symbol === 'BTCUSDT') {
+      return 'real_exchange' as const;
+    }
+    return 'unavailable' as const;
+  }, [isReplayFeed, orderFlowData, effectiveKlineBuyVolumes.length, symbol]);
+
+  const effectiveKlineBuyVolProvider =
+    orderFlowData?.klineBuyVolProvider ??
+    (symbol === 'BTCUSDT' ? 'Binance Spot Klines' : feedProvider || 'OHLCV Feed');
+
+  const footprintResult: FootprintResult = useMemo(
+    () =>
+      buildFootprintCandles({
+        candles: allBars,
+        trades: effectiveTrades,
+        tradesQuality: effectiveTradesQuality,
+        tradesProvider: effectiveTradesProvider,
+        tradesUnavailableReason: effectiveTradesUnavailableReason,
+        intervalSec,
+        decimals: spec.decimals,
+        settings: orderFlowSettings,
+      }),
+    [
+      allBars,
+      effectiveTrades,
+      effectiveTradesQuality,
+      effectiveTradesProvider,
+      effectiveTradesUnavailableReason,
+      intervalSec,
+      spec.decimals,
+      orderFlowSettings,
+    ]
+  );
+
+  const cvdResult: CVDResult = useMemo(
+    () =>
+      computeCVDSeries({
+        candles: allBars,
+        klineBuyVolumes: effectiveKlineBuyVolumes,
+        klineBuyVolQuality: effectiveKlineBuyVolQuality,
+        klineBuyVolProvider: effectiveKlineBuyVolProvider,
+        trades: effectiveTrades,
+        tradesQuality: effectiveTradesQuality,
+        tradesProvider: effectiveTradesProvider,
+        intervalSec,
+        settings: orderFlowSettings,
+        manualResetTime: cvdManualResetTime,
+      }),
+    [
+      allBars,
+      effectiveKlineBuyVolumes,
+      effectiveKlineBuyVolQuality,
+      effectiveKlineBuyVolProvider,
+      effectiveTrades,
+      effectiveTradesQuality,
+      effectiveTradesProvider,
+      intervalSec,
+      orderFlowSettings,
+      cvdManualResetTime,
+    ]
+  );
+
+  const volumeProfileResult: VolumeProfileResult = useMemo(
+    () =>
+      computeVolumeProfile({
+        candles: allBars,
+        visibleRange: visibleTimeRange,
+        trades: effectiveTrades,
+        tradesQuality: effectiveTradesQuality,
+        tradesProvider: effectiveTradesProvider,
+        decimals: spec.decimals,
+        settings: orderFlowSettings,
+      }),
+    [
+      allBars,
+      visibleTimeRange,
+      effectiveTrades,
+      effectiveTradesQuality,
+      effectiveTradesProvider,
+      spec.decimals,
+      orderFlowSettings,
+    ]
+  );
+
+  const orderFlowSignals: OrderFlowSignal[] = useMemo(
+    () =>
+      detectOrderFlowSignals({
+        footprint: footprintResult,
+        cvd: cvdResult,
+        volumeProfile: volumeProfileResult,
+        decimals: spec.decimals,
+      }),
+    [footprintResult, cvdResult, volumeProfileResult, spec.decimals]
+  );
+
+  const effectiveDom = isReplayFeed ? null : orderFlowData?.dom ?? null;
+
+  const orderFlowConfluence = useMemo(
+    () =>
+      evaluateOrderFlowMSNRConfluence({
+        latestPrice: latest?.close ?? 0,
+        decimals: spec.decimals,
+        ictAnalysis: analysis,
+        msnrAnalysis,
+        footprint: footprintResult,
+        cvd: cvdResult,
+        volumeProfile: volumeProfileResult,
+        dom: effectiveDom,
+      }),
+    [
+      latest?.close,
+      spec.decimals,
+      analysis,
+      msnrAnalysis,
+      footprintResult,
+      cvdResult,
+      volumeProfileResult,
+      effectiveDom,
+    ]
+  );
+
+  const activeOrderFlowQuality = useMemo(() => {
+    if (isReplayFeed) return 'unavailable' as const;
+    const candidates = [
+      effectiveDom?.quality,
+      footprintResult.quality,
+      cvdResult.quality,
+      volumeProfileResult.quality,
+    ].filter(Boolean);
+    if (candidates.includes('real_exchange')) return 'real_exchange' as const;
+    if (candidates.includes('proxy_exchange')) return 'proxy_exchange' as const;
+    if (candidates.includes('estimated_ohlcv')) return 'estimated_ohlcv' as const;
+    return 'unavailable' as const;
+  }, [
+    isReplayFeed,
+    effectiveDom?.quality,
+    footprintResult.quality,
+    cvdResult.quality,
+    volumeProfileResult.quality,
+  ]);
+
+  const activeOrderFlowProvider = useMemo(() => {
+    if (isReplayFeed) return feedProvider || 'Historical Replay';
+    if (effectiveDom && effectiveDom.quality !== 'unavailable') return effectiveDom.provider;
+    if (orderFlowData?.tradesProvider) return orderFlowData.tradesProvider;
+    return feedProvider || 'Market Feed';
+  }, [isReplayFeed, feedProvider, effectiveDom, orderFlowData?.tradesProvider]);
+
+  // Order Flow refs so drawOverlay stays []-stable at 60fps
+  const orderFlowSettingsRef = useRef<OrderFlowSettings>(orderFlowSettings);
+  const footprintRef = useRef<FootprintResult>(footprintResult);
+  const volumeProfileRef = useRef<VolumeProfileResult>(volumeProfileResult);
+  const heatmapSnapshotsRef = useRef<HeatmapBucketSnapshot[]>(heatmapSnapshots);
+  const orderFlowSignalsRef = useRef<OrderFlowSignal[]>(orderFlowSignals);
+  const decimalsRef = useRef<number>(spec.decimals);
+  const lastVisibleRangeRef = useRef<{ fromTime: number; toTime: number } | null>(null);
+
+  orderFlowSettingsRef.current = orderFlowSettings;
+  footprintRef.current = footprintResult;
+  volumeProfileRef.current = volumeProfileResult;
+  heatmapSnapshotsRef.current = heatmapSnapshots;
+  orderFlowSignalsRef.current = orderFlowSignals;
+  decimalsRef.current = spec.decimals;
 
   // Keep refs synchronized with latest props
   candlesRef.current = candles;
@@ -491,6 +760,31 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
+
+    // ─── ORDER FLOW CANVAS LAYERS (Heatmap, Volume Profile, Footprint, Signals) ───
+    // Rendered before SMC/MSNR so Order Flow works cleanly in BOTH strategy modes
+    const ofSettings = orderFlowSettingsRef.current;
+    if (
+      ofSettings.views.liquidityHeatmap ||
+      ofSettings.views.volumeProfile ||
+      ofSettings.views.footprint ||
+      ofSettings.views.signals
+    ) {
+      drawOrderFlowCanvas({
+        ctx,
+        chart,
+        series,
+        plotRight,
+        plotBottom,
+        decimals: decimalsRef.current,
+        theme: themeRef.current,
+        settings: ofSettings,
+        footprint: footprintRef.current,
+        volumeProfile: volumeProfileRef.current,
+        heatmapSnapshots: heatmapSnapshotsRef.current,
+        signals: orderFlowSignalsRef.current,
+      });
+    }
 
     const currentCandles = candlesRef.current;
     const currentAnalysis = analysisRef.current;
@@ -896,6 +1190,24 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     const rangeSub = () => {
       if (disposed) return;
       scheduleOverlayRedraw();
+      if (
+        orderFlowSettingsRef.current.views.volumeProfile &&
+        orderFlowSettingsRef.current.volumeProfileMode === 'visible'
+      ) {
+        try {
+          const vr = chart.timeScale().getVisibleRange();
+          if (vr && typeof vr.from === 'number' && typeof vr.to === 'number') {
+            const prev = lastVisibleRangeRef.current;
+            if (!prev || prev.fromTime !== vr.from || prev.toTime !== vr.to) {
+              const nextRange = { fromTime: vr.from, toTime: vr.to };
+              lastVisibleRangeRef.current = nextRange;
+              setVisibleTimeRange(nextRange);
+            }
+          }
+        } catch {
+          // Ignore if timeScale is not ready
+        }
+      }
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(rangeSub);
 
@@ -971,6 +1283,11 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     }
 
     const nextSeries = createPrimarySeries(chart, chartType, spec.decimals);
+    try {
+      nextSeries.applyOptions({ visible: orderFlowSettingsRef.current.views.candlestick });
+    } catch {
+      // ignore
+    }
     if (viewportPrimitiveRef.current) {
       try {
         nextSeries.attachPrimitive(viewportPrimitiveRef.current);
@@ -1030,6 +1347,119 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       // ignore if chart disposed
     }
   }, [activeTool, magnetEnabled]);
+
+  // 1e. Sync primary candlestick series visibility with Order Flow Candlestick view toggle
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    try {
+      series.applyOptions({ visible: orderFlowSettings.views.candlestick });
+      scheduleOverlayRedraw();
+    } catch {
+      // ignore if chart disposed
+    }
+  }, [orderFlowSettings.views.candlestick, scheduleOverlayRedraw]);
+
+  // 1f. Reset accumulated Order Flow trades & heatmap snapshots on symbol / data source switch
+  useEffect(() => {
+    setOrderFlowData(null);
+    setAccumulatedTrades([]);
+    setHeatmapSnapshots([]);
+  }, [symbol, orderFlowSettings.dataSource]);
+
+  useEffect(() => {
+    setCvdManualResetTime(null);
+  }, [symbol, timeframe]);
+
+  // Sync current visible time range immediately when user enables Visible Range Volume Profile
+  useEffect(() => {
+    if (
+      !orderFlowSettings.views.volumeProfile ||
+      orderFlowSettings.volumeProfileMode !== 'visible'
+    ) {
+      return;
+    }
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      const vr = chart.timeScale().getVisibleRange();
+      if (vr && typeof vr.from === 'number' && typeof vr.to === 'number') {
+        const nextRange = { fromTime: vr.from, toTime: vr.to };
+        lastVisibleRangeRef.current = nextRange;
+        setVisibleTimeRange(nextRange);
+      }
+    } catch {
+      // Ignore if chart is mid-init
+    }
+  }, [orderFlowSettings.views.volumeProfile, orderFlowSettings.volumeProfileMode, symbol, timeframe]);
+
+  // 1g. Fetch real Order Flow (L2 DOM + aggressor trades + kline buy volume) only when active
+  const fetchOrderFlowNow = useCallback(async () => {
+    if (isReplayFeed) return;
+    setOrderFlowLoading(true);
+    try {
+      const params = new URLSearchParams({
+        symbol,
+        timeframe,
+        dataSource: orderFlowSettings.dataSource,
+      });
+      const resp = await fetch(`/api/orderflow?${params.toString()}`);
+      if (!resp.ok) return;
+      const data = (await resp.json()) as OrderFlowApiResponse;
+      setOrderFlowData(data);
+
+      // Accumulate real trades (deduplicated by trade ID, capped at 2500)
+      if (data.tradesQuality !== 'unavailable' && data.trades.length > 0) {
+        setAccumulatedTrades((prev) => {
+          const map = new Map<string, TradeTick>();
+          for (const t of prev) map.set(t.id, t);
+          for (const t of data.trades) map.set(t.id, t);
+          const merged = Array.from(map.values()).sort((a, b) => a.time - b.time);
+          return merged.length > 2500 ? merged.slice(-2500) : merged;
+        });
+      }
+
+      // Accumulate real L2 depth snapshots for Liquidity Heatmap (capped at 40 snapshots)
+      if (
+        data.dom.quality !== 'unavailable' &&
+        (data.dom.bids.length > 0 || data.dom.asks.length > 0)
+      ) {
+        const maxSize = Math.max(
+          ...data.dom.bids.map((b) => b.size),
+          ...data.dom.asks.map((a) => a.size),
+          1e-6
+        );
+        const snap: HeatmapBucketSnapshot = {
+          timestamp: data.fetchedAt,
+          timeSec: Math.floor(data.fetchedAt / 1000),
+          maxSize,
+          bids: data.dom.bids.slice(0, 20).map((b) => ({ price: b.price, size: b.size })),
+          asks: data.dom.asks.slice(0, 20).map((a) => ({ price: a.price, size: a.size })),
+        };
+        setHeatmapSnapshots((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.timeSec === snap.timeSec) {
+            return [...prev.slice(0, -1), snap];
+          }
+          const next = [...prev, snap];
+          return next.length > 40 ? next.slice(-40) : next;
+        });
+      }
+    } catch {
+      // Preserve last known state on transient network hiccup
+    } finally {
+      setOrderFlowLoading(false);
+    }
+  }, [symbol, timeframe, orderFlowSettings.dataSource, isReplayFeed]);
+
+  useEffect(() => {
+    if (!anyOrderFlowActive || isReplayFeed) return;
+    void fetchOrderFlowNow();
+    const timer = window.setInterval(() => {
+      void fetchOrderFlowNow();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [anyOrderFlowActive, isReplayFeed, fetchOrderFlowNow]);
 
   // 2. Sync price precision when symbol changes
   useEffect(() => {
@@ -1268,7 +1698,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     chartType,
   ]);
 
-  // 6. Redraw SMC/MSNR overlays & drawing overlay whenever dependencies or panel/fullscreen layout change
+  // 6. Redraw SMC/MSNR/OrderFlow overlays & drawing overlay whenever dependencies or panel/fullscreen layout change
   useEffect(() => {
     scheduleOverlayRedraw();
   }, [
@@ -1279,6 +1709,11 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     analysis,
     setup,
     overlays,
+    orderFlowSettings,
+    footprintResult,
+    volumeProfileResult,
+    heatmapSnapshots,
+    orderFlowSignals,
     isFullscreen,
     panelOpen,
     scheduleOverlayRedraw,
@@ -1712,12 +2147,19 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
     };
   }, [surfaceSize.width, surfaceSize.height, surfaceSize.plotRight, surfaceSize.plotBottom]);
 
-  // Resize Lightweight Charts cleanly when toolbar collapses/expands
+  // Resize Lightweight Charts cleanly when toolbar or side/bottom panels toggle
   useEffect(() => {
     requestAnimationFrame(() => {
       resizeChartToContainer();
     });
-  }, [toolbarCollapsed, resizeChartToContainer]);
+  }, [
+    toolbarCollapsed,
+    panelOpen,
+    orderFlowSettings.views.dom,
+    orderFlowSettings.views.cvd,
+    orderFlowSettings.views.confluence,
+    resizeChartToContainer,
+  ]);
 
   const activeBar = hoverCandle ?? latest;
   const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId) ?? null;
@@ -1947,6 +2389,15 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             </div>
           )}
 
+          {/* Order Flow Menu (Candlestick, Footprint, Volume Profile, CVD, DOM, Heatmap, Confluence & Settings) */}
+          <OrderFlowMenu
+            symbol={symbol}
+            settings={orderFlowSettings}
+            activeQuality={activeOrderFlowQuality}
+            activeProvider={activeOrderFlowProvider}
+            onUpdateSettings={updateOrderFlowSettings}
+          />
+
           {/* Undo / Redo */}
           <div className="flex items-center gap-0.5 border-l border-slate-800 pl-1.5">
             <button
@@ -2154,6 +2605,76 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             className="pointer-events-none absolute inset-0 z-10"
           />
 
+          {/* Compact Order Flow Data Integrity & Unavailable Notice */}
+          {(orderFlowSettings.views.footprint ||
+            orderFlowSettings.views.liquidityHeatmap ||
+            orderFlowSettings.views.volumeProfile) && (
+            (() => {
+              const footprintUnavailable =
+                orderFlowSettings.views.footprint && footprintResult.quality === 'unavailable';
+              const heatmapUnavailable =
+                orderFlowSettings.views.liquidityHeatmap &&
+                heatmapSnapshots.length === 0 &&
+                (isReplayFeed || orderFlowData?.dom.quality === 'unavailable');
+              const vpUnavailable =
+                orderFlowSettings.views.volumeProfile &&
+                volumeProfileResult.quality === 'unavailable';
+
+              const unavailableText = footprintUnavailable
+                ? footprintResult.unavailableReason
+                : heatmapUnavailable
+                ? isReplayFeed
+                  ? 'Live L2 order-book history for Liquidity Heatmap is unavailable during Historical Replay.'
+                  : orderFlowData?.dom.note ??
+                    'Live L2 order book is unavailable from this feed for Liquidity Heatmap.'
+                : vpUnavailable
+                ? volumeProfileResult.unavailableReason
+                : null;
+
+              const topClass = strategyMode === 'msnr' ? 'top-10' : 'top-2.5';
+
+              if (unavailableText) {
+                return (
+                  <div
+                    data-testid="orderflow-unavailable-banner"
+                    className={`pointer-events-none absolute left-2.5 ${topClass} z-20 max-w-md rounded-md border border-amber-500/40 bg-[#0F172A]/90 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xs space-y-1`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <DataQualityBadge quality="unavailable" compact />
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                        Order Flow Data Notice
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] leading-snug text-slate-300">{unavailableText}</p>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  data-testid="orderflow-quality-pill"
+                  className={`pointer-events-none absolute left-2.5 ${topClass} z-20 flex flex-wrap items-center gap-1.5 rounded border border-slate-800/80 bg-[#0B1120]/80 px-2 py-0.5 backdrop-blur-xs`}
+                >
+                  <DataQualityBadge
+                    quality={activeOrderFlowQuality}
+                    provider={activeOrderFlowProvider}
+                    compact
+                  />
+                  {orderFlowSettings.views.footprint && footprintResult.candles.length > 0 && (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      FP {orderFlowSettings.footprintMode.replace('_', '×').toUpperCase()} ({footprintResult.candles.length} bars)
+                    </span>
+                  )}
+                  {orderFlowSettings.views.volumeProfile && volumeProfileResult.pocPrice !== null && (
+                    <span className="font-mono text-[10px] text-amber-300">
+                      POC {volumeProfileResult.pocPrice.toFixed(spec.decimals)}
+                    </span>
+                  )}
+                </div>
+              );
+            })()
+          )}
+
           {/* TradingView-style Floating Quick-Action Toolbar for selected drawing */}
           {selectedDrawing && (
             <FloatingDrawingToolbar
@@ -2317,6 +2838,23 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           />
         </div>
 
+        {/* RIGHT: Live Depth of Market (DOM) Order Book Panel */}
+        {orderFlowSettings.views.dom && (
+          <DOMPanel
+            dom={effectiveDom}
+            decimals={spec.decimals}
+            settings={orderFlowSettings}
+            isLoading={orderFlowLoading}
+            onRefresh={() => void fetchOrderFlowNow()}
+            onClose={() =>
+              updateOrderFlowSettings((prev) => ({
+                ...prev,
+                views: { ...prev.views, dom: false },
+              }))
+            }
+          />
+        )}
+
         {/* RIGHT: Collapsible Drawing Properties & Object Tree Panel */}
         {panelOpen && (
           <DrawingPropertiesPanel
@@ -2338,6 +2876,32 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           />
         )}
       </div>
+
+      {/* BOTTOM ORDER FLOW PANELS: Cumulative Volume Delta (CVD) & Order Flow + MSNR Confluence */}
+      {orderFlowSettings.views.cvd && (
+        <CVDPanel
+          cvd={cvdResult}
+          settings={orderFlowSettings}
+          onChangeDisplayMode={(mode) =>
+            updateOrderFlowSettings((prev) => ({ ...prev, cvdDisplayMode: mode }))
+          }
+          onResetCvd={() => {
+            if (latest) setCvdManualResetTime(latest.time);
+          }}
+          onClearReset={() => setCvdManualResetTime(null)}
+          hasManualReset={cvdManualResetTime !== null}
+        />
+      )}
+
+      {orderFlowSettings.views.confluence && (
+        <OrderFlowConfluencePanel
+          confluence={orderFlowConfluence}
+          signals={orderFlowSignals}
+          footprint={footprintResult}
+          volumeProfile={volumeProfileResult}
+          decimals={spec.decimals}
+        />
+      )}
 
       {/* BOTTOM BAR: UTC Time Scale Info, Price Info, Active Tool Hint */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-800/90 bg-[#0D1424] px-3 py-1 font-mono text-[10.5px] text-slate-400 shrink-0">

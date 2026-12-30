@@ -22,6 +22,14 @@ import {
   type StructuredSetupPayload,
   type Timeframe,
 } from './src/ict/types';
+import type {
+  OrderBookLevel,
+  OrderBookSnapshot,
+  OrderFlowApiResponse,
+  OrderFlowDataQuality,
+  OrderFlowDataSourcePreference,
+  TradeTick,
+} from './src/orderflow/types';
 
 const PORT = Number(process.env.PORT || 3000);
 const BUNDLED_SIGNALS_FILE = path.resolve(process.cwd(), 'data', 'signals.json');
@@ -468,6 +476,7 @@ async function fetchLiveCandles(
           low: Number(r[3]),
           close: Number(r[4]),
           volume: Number(r[5]),
+          ...(Number.isFinite(Number(r[9])) ? { buyVolume: Number(r[9]) } : {}),
         }));
 
       const [ltfJson, mtfJson, htfJson] = await Promise.all([
@@ -701,6 +710,374 @@ function isSafeHttpsWebhook(urlStr: string): boolean {
   }
 }
 
+function buildOrderBookSnapshot(params: {
+  symbol: MarketSymbol;
+  quality: OrderFlowDataQuality;
+  provider: string;
+  note?: string;
+  rawBids: Array<[number, number]>;
+  rawAsks: Array<[number, number]>;
+  priceOffset?: number;
+  decimals: number;
+}): OrderBookSnapshot {
+  const { symbol, quality, provider, note, rawBids, rawAsks, priceOffset = 0, decimals } = params;
+
+  const sortedBids = [...rawBids]
+    .filter(([p, s]) => Number.isFinite(p) && Number.isFinite(s) && s > 0)
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, 30);
+  const sortedAsks = [...rawAsks]
+    .filter(([p, s]) => Number.isFinite(p) && Number.isFinite(s) && s > 0)
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, 30);
+
+  const allSizes = [...sortedBids.map((b) => b[1]), ...sortedAsks.map((a) => a[1])];
+  const avgSize =
+    allSizes.length > 0 ? allSizes.reduce((acc, v) => acc + v, 0) / allSizes.length : 0;
+  const wallThreshold = avgSize * 2.5;
+
+  let cumBid = 0;
+  const bids: OrderBookLevel[] = sortedBids.map(([p, s]) => {
+    cumBid += s;
+    return {
+      price: roundPrice(p + priceOffset, decimals),
+      size: Number(s.toFixed(4)),
+      cumulative: Number(cumBid.toFixed(4)),
+      isLargeWall: wallThreshold > 0 && s >= wallThreshold,
+    };
+  });
+
+  let cumAsk = 0;
+  const asks: OrderBookLevel[] = sortedAsks.map(([p, s]) => {
+    cumAsk += s;
+    return {
+      price: roundPrice(p + priceOffset, decimals),
+      size: Number(s.toFixed(4)),
+      cumulative: Number(cumAsk.toFixed(4)),
+      isLargeWall: wallThreshold > 0 && s >= wallThreshold,
+    };
+  });
+
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const spread =
+    bestBid !== null && bestAsk !== null
+      ? roundPrice(Math.max(0, bestAsk - bestBid), decimals)
+      : null;
+  const midPrice =
+    bestBid !== null && bestAsk !== null
+      ? roundPrice((bestBid + bestAsk) / 2, decimals)
+      : null;
+  const imbalanceRatio =
+    cumAsk > 0 ? Number((cumBid / cumAsk).toFixed(2)) : cumBid > 0 ? 9.99 : 1;
+
+  return {
+    symbol,
+    timestamp: Date.now(),
+    quality,
+    provider,
+    note,
+    bestBid,
+    bestAsk,
+    spread,
+    midPrice,
+    totalBidLiquidity: Number(cumBid.toFixed(4)),
+    totalAskLiquidity: Number(cumAsk.toFixed(4)),
+    imbalanceRatio,
+    bids,
+    asks,
+  };
+}
+
+function buildUnavailableDom(
+  symbol: MarketSymbol,
+  provider: string,
+  note: string,
+  bbo?: { bid: number; ask: number } | null
+): OrderBookSnapshot {
+  const decimals = getSymbolDecimals(symbol);
+  const bestBid = bbo ? roundPrice(bbo.bid, decimals) : null;
+  const bestAsk = bbo ? roundPrice(bbo.ask, decimals) : null;
+  return {
+    symbol,
+    timestamp: Date.now(),
+    quality: 'unavailable',
+    provider,
+    note,
+    bestBid,
+    bestAsk,
+    spread:
+      bestBid !== null && bestAsk !== null
+        ? roundPrice(Math.max(0, bestAsk - bestBid), decimals)
+        : null,
+    midPrice:
+      bestBid !== null && bestAsk !== null
+        ? roundPrice((bestBid + bestAsk) / 2, decimals)
+        : null,
+    totalBidLiquidity: 0,
+    totalAskLiquidity: 0,
+    imbalanceRatio: 1,
+    bids: [],
+    asks: [],
+  };
+}
+
+async function fetchBinanceOrderFlow(params: {
+  binanceSymbol: 'BTCUSDT' | 'PAXGUSDT';
+  marketSymbol: MarketSymbol;
+  timeframe: Timeframe;
+  quality: OrderFlowDataQuality;
+  providerLabel: string;
+  spotQuote: SpotQuote | null;
+  signal: AbortSignal;
+}): Promise<OrderFlowApiResponse> {
+  const {
+    binanceSymbol,
+    marketSymbol,
+    timeframe,
+    quality,
+    providerLabel,
+    spotQuote,
+    signal,
+  } = params;
+  const decimals = getSymbolDecimals(marketSymbol);
+  const interval = mapTimeframeToBinance(timeframe);
+
+  const [depthRes, tradesRes, klinesRes] = await Promise.all([
+    fetch(`https://api.binance.com/api/v3/depth?symbol=${binanceSymbol}&limit=50`, { signal }),
+    fetch(`https://api.binance.com/api/v3/aggTrades?symbol=${binanceSymbol}&limit=1000`, {
+      signal,
+    }),
+    fetch(
+      `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=161`,
+      { signal }
+    ),
+  ]);
+
+  if (!depthRes.ok && !tradesRes.ok && !klinesRes.ok) {
+    throw new Error(`Binance ${binanceSymbol} HTTP ${depthRes.status}`);
+  }
+
+  const depthJson = depthRes.ok
+    ? ((await depthRes.json()) as { bids?: string[][]; asks?: string[][] })
+    : null;
+  const tradesJson = tradesRes.ok
+    ? ((await tradesRes.json()) as Array<{
+        a: number;
+        p: string;
+        q: string;
+        T: number;
+        m: boolean;
+      }>)
+    : [];
+  const klinesJson = klinesRes.ok ? ((await klinesRes.json()) as unknown[][]) : [];
+
+  const rawBids: Array<[number, number]> = (depthJson?.bids ?? []).map((r) => [
+    Number(r[0]),
+    Number(r[1]),
+  ]);
+  const rawAsks: Array<[number, number]> = (depthJson?.asks ?? []).map((r) => [
+    Number(r[0]),
+    Number(r[1]),
+  ]);
+
+  const refMid =
+    rawBids[0] && rawAsks[0] ? (rawBids[0][0] + rawAsks[0][0]) / 2 : Number(tradesJson[tradesJson.length - 1]?.p ?? 0);
+  const spotOffset =
+    spotQuote && refMid > 0 && Math.abs(spotQuote.mid - refMid) < 250
+      ? roundPrice(spotQuote.mid - refMid, decimals)
+      : 0;
+
+  const dom =
+    rawBids.length > 0 && rawAsks.length > 0
+      ? buildOrderBookSnapshot({
+          symbol: marketSymbol,
+          quality,
+          provider: providerLabel,
+          note:
+            quality === 'proxy_exchange'
+              ? `Centralized tokenized-gold L2 book (${binanceSymbol})${
+                  spotOffset !== 0 ? ` aligned by ${spotOffset > 0 ? '+' : ''}${spotOffset.toFixed(decimals)} to Swissquote Spot XAU/USD` : ''
+                }. Spot XAUUSD is OTC with no global central order book.`
+              : `Live centralized exchange Level-2 order book (${binanceSymbol}).`,
+          rawBids,
+          rawAsks,
+          priceOffset: spotOffset,
+          decimals,
+        })
+      : buildUnavailableDom(marketSymbol, providerLabel, `L2 order book temporarily unavailable from ${providerLabel}.`, spotQuote);
+
+  const trades: TradeTick[] = Array.isArray(tradesJson)
+    ? tradesJson
+        .map((t) => ({
+          id: String(t.a),
+          timeMs: Number(t.T),
+          time: Math.floor(Number(t.T) / 1000),
+          price: roundPrice(Number(t.p) + spotOffset, decimals),
+          qty: Number(t.q),
+          // Binance aggTrades: m === true means buyer was market maker -> seller was aggressor ('sell')
+          side: (t.m ? 'sell' : 'buy') as 'buy' | 'sell',
+        }))
+        .filter((t) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.qty > 0)
+    : [];
+
+  const klineBuyVolumes = Array.isArray(klinesJson)
+    ? klinesJson
+        .map((r) => ({
+          time: Math.floor(Number(r[0]) / 1000),
+          totalVolume: Number(r[5]),
+          buyVolume: Number(r[9]),
+        }))
+        .filter(
+          (k) =>
+            Number.isFinite(k.time) &&
+            Number.isFinite(k.totalVolume) &&
+            Number.isFinite(k.buyVolume)
+        )
+    : [];
+
+  return {
+    symbol: marketSymbol,
+    timeframe,
+    fetchedAt: Date.now(),
+    dataSourceRequested: marketSymbol === 'XAUUSD' ? 'binance_paxg' : 'auto',
+    dom,
+    tradesQuality: trades.length > 0 ? quality : 'unavailable',
+    tradesProvider: providerLabel,
+    ...(trades.length === 0
+      ? { tradesUnavailableReason: `No trade ticks returned by ${providerLabel}.` }
+      : {}),
+    trades,
+    klineBuyVolQuality: klineBuyVolumes.length > 0 ? quality : 'unavailable',
+    klineBuyVolProvider: providerLabel,
+    klineBuyVolumes,
+    spotOffsetApplied: spotOffset,
+    bbo: spotQuote
+      ? {
+          bid: spotQuote.bid,
+          ask: spotQuote.ask,
+          spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+          provider: 'Swissquote Spot BBO',
+        }
+      : null,
+  };
+}
+
+async function fetchOkxXautOrderFlow(params: {
+  timeframe: Timeframe;
+  spotQuote: SpotQuote | null;
+  signal: AbortSignal;
+}): Promise<OrderFlowApiResponse> {
+  const { timeframe, spotQuote, signal } = params;
+  const decimals = getSymbolDecimals('XAUUSD');
+  const providerLabel = 'OKX XAUT-USDT (Tokenized Gold Exchange Proxy)';
+
+  const [booksRes, tradesRes] = await Promise.all([
+    fetch('https://www.okx.com/api/v5/market/books?instId=XAUT-USDT&sz=40', { signal }),
+    fetch('https://www.okx.com/api/v5/market/trades?instId=XAUT-USDT&limit=500', { signal }),
+  ]);
+
+  if (!booksRes.ok && !tradesRes.ok) {
+    throw new Error(`OKX XAUT-USDT order flow HTTP ${booksRes.status}`);
+  }
+
+  const booksJson = booksRes.ok
+    ? ((await booksRes.json()) as {
+        code?: string;
+        data?: Array<{ bids?: string[][]; asks?: string[][] }>;
+      })
+    : null;
+  const tradesJson = tradesRes.ok
+    ? ((await tradesRes.json()) as {
+        code?: string;
+        data?: Array<{ tradeId?: string; px?: string; sz?: string; side?: string; ts?: string }>;
+      })
+    : null;
+
+  const bookEntry = booksJson?.code === '0' ? booksJson.data?.[0] : undefined;
+  const rawBids: Array<[number, number]> = (bookEntry?.bids ?? []).map((r) => [
+    Number(r[0]),
+    Number(r[1]),
+  ]);
+  const rawAsks: Array<[number, number]> = (bookEntry?.asks ?? []).map((r) => [
+    Number(r[0]),
+    Number(r[1]),
+  ]);
+
+  const rawTrades = tradesJson?.code === '0' && Array.isArray(tradesJson.data) ? tradesJson.data : [];
+  const refMid =
+    rawBids[0] && rawAsks[0]
+      ? (rawBids[0][0] + rawAsks[0][0]) / 2
+      : Number(rawTrades[0]?.px ?? 0);
+  const spotOffset =
+    spotQuote && refMid > 0 && Math.abs(spotQuote.mid - refMid) < 250
+      ? roundPrice(spotQuote.mid - refMid, decimals)
+      : 0;
+
+  const dom =
+    rawBids.length > 0 && rawAsks.length > 0
+      ? buildOrderBookSnapshot({
+          symbol: 'XAUUSD',
+          quality: 'proxy_exchange',
+          provider: providerLabel,
+          note: `Centralized tokenized-gold L2 book (OKX XAUT-USDT)${
+            spotOffset !== 0
+              ? ` aligned by ${spotOffset > 0 ? '+' : ''}${spotOffset.toFixed(decimals)} to Swissquote Spot XAU/USD`
+              : ''
+          }. Spot XAUUSD is OTC and has no single global order book.`,
+          rawBids,
+          rawAsks,
+          priceOffset: spotOffset,
+          decimals,
+        })
+      : buildUnavailableDom(
+          'XAUUSD',
+          providerLabel,
+          'OKX XAUT-USDT L2 order book is currently unavailable.',
+          spotQuote
+        );
+
+  // OKX trades return newest first; sort ascending
+  const trades: TradeTick[] = rawTrades
+    .map((t) => ({
+      id: String(t.tradeId ?? `${t.ts}-${t.px}`),
+      timeMs: Number(t.ts),
+      time: Math.floor(Number(t.ts) / 1000),
+      price: roundPrice(Number(t.px) + spotOffset, decimals),
+      qty: Number(t.sz),
+      side: (t.side === 'sell' ? 'sell' : 'buy') as 'buy' | 'sell',
+    }))
+    .filter((t) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.qty > 0)
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  return {
+    symbol: 'XAUUSD',
+    timeframe,
+    fetchedAt: Date.now(),
+    dataSourceRequested: 'okx_xaut',
+    dom,
+    tradesQuality: trades.length > 0 ? 'proxy_exchange' : 'unavailable',
+    tradesProvider: providerLabel,
+    ...(trades.length === 0
+      ? { tradesUnavailableReason: 'No live aggressor trades returned from OKX XAUT-USDT.' }
+      : {}),
+    trades,
+    // OKX REST candles do not split taker buy/sell volume; only recent live trades carry real aggressor side
+    klineBuyVolQuality: 'unavailable',
+    klineBuyVolProvider: providerLabel,
+    klineBuyVolumes: [],
+    spotOffsetApplied: spotOffset,
+    bbo: spotQuote
+      ? {
+          bid: spotQuote.bid,
+          ask: spotQuote.ask,
+          spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+          provider: 'Swissquote Spot BBO',
+        }
+      : null,
+  };
+}
+
 export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -710,6 +1087,240 @@ export function createApiApp() {
       ok: true,
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     });
+  });
+
+  // Real Order Flow endpoint: returns real centralized L2 order book & aggressor trades where available,
+  // or explicit 'unavailable' status for OTC/OHLCV-only instruments (never fabricates fake order flow).
+  app.get('/api/orderflow', async (req, res) => {
+    const symbol = String(req.query.symbol || 'XAUUSD') as MarketSymbol;
+    const timeframe = String(req.query.timeframe || '5m') as Timeframe;
+    const dataSource = String(req.query.dataSource || 'auto') as OrderFlowDataSourcePreference;
+
+    if (!ALL_SYMBOLS.includes(symbol) || !ALL_TIMEFRAMES.includes(timeframe)) {
+      res.status(400).json({ error: 'Unsupported symbol or timeframe.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5500);
+    const decimals = getSymbolDecimals(symbol);
+
+    try {
+      if (symbol === 'BTCUSDT') {
+        try {
+          const data = await fetchBinanceOrderFlow({
+            binanceSymbol: 'BTCUSDT',
+            marketSymbol: 'BTCUSDT',
+            timeframe,
+            quality: 'real_exchange',
+            providerLabel: 'Binance Spot (BTCUSDT)',
+            spotQuote: null,
+            signal: controller.signal,
+          });
+          res.json(data);
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Binance order flow unreachable';
+          res.json({
+            symbol,
+            timeframe,
+            fetchedAt: Date.now(),
+            dataSourceRequested: dataSource,
+            dom: buildUnavailableDom(symbol, 'Binance Spot (BTCUSDT)', `Live order book unavailable (${msg}).`),
+            tradesQuality: 'unavailable',
+            tradesProvider: 'Binance Spot (BTCUSDT)',
+            tradesUnavailableReason: `Live trade stream unavailable (${msg}).`,
+            trades: [],
+            klineBuyVolQuality: 'unavailable',
+            klineBuyVolProvider: 'Binance Spot (BTCUSDT)',
+            klineBuyVolumes: [],
+            spotOffsetApplied: 0,
+            bbo: null,
+          } satisfies OrderFlowApiResponse);
+          return;
+        }
+      }
+
+      const spotQuote = await fetchSwissquoteSpot(symbol, controller.signal).catch(() => null);
+
+      if (symbol === 'XAUUSD') {
+        if (dataSource === 'strict_otc') {
+          res.json({
+            symbol,
+            timeframe,
+            fetchedAt: Date.now(),
+            dataSourceRequested: 'strict_otc',
+            dom: buildUnavailableDom(
+              'XAUUSD',
+              spotQuote ? 'Swissquote Spot XAU/USD (BBO Only)' : 'OTC Spot XAUUSD',
+              'Strict OTC mode enabled: Spot XAUUSD is decentralized OTC and has no global L2 order book. Switch Data Source to OKX XAUT-USDT or Binance PAXGUSDT in Order Flow Settings for tokenized-gold exchange proxy depth.',
+              spotQuote
+            ),
+            tradesQuality: 'unavailable',
+            tradesProvider: 'OTC Spot XAUUSD',
+            tradesUnavailableReason:
+              'Strict OTC mode: trade-level centralized bid/ask volume is unavailable for spot XAUUSD.',
+            trades: [],
+            klineBuyVolQuality: 'unavailable',
+            klineBuyVolProvider: 'OTC Spot XAUUSD',
+            klineBuyVolumes: [],
+            spotOffsetApplied: 0,
+            bbo: spotQuote
+              ? {
+                  bid: spotQuote.bid,
+                  ask: spotQuote.ask,
+                  spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+                  provider: 'Swissquote Spot BBO',
+                }
+              : null,
+          } satisfies OrderFlowApiResponse);
+          return;
+        }
+
+        if (dataSource === 'binance_paxg') {
+          try {
+            const data = await fetchBinanceOrderFlow({
+              binanceSymbol: 'PAXGUSDT',
+              marketSymbol: 'XAUUSD',
+              timeframe,
+              quality: 'proxy_exchange',
+              providerLabel: 'Binance PAXGUSDT (Tokenized Gold Proxy)',
+              spotQuote,
+              signal: controller.signal,
+            });
+            res.json(data);
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Binance PAXGUSDT unreachable';
+            res.json({
+              symbol,
+              timeframe,
+              fetchedAt: Date.now(),
+              dataSourceRequested: dataSource,
+              dom: buildUnavailableDom(
+                'XAUUSD',
+                'Binance PAXGUSDT Proxy',
+                `Binance PAXGUSDT order book unavailable (${msg}).`,
+                spotQuote
+              ),
+              tradesQuality: 'unavailable',
+              tradesProvider: 'Binance PAXGUSDT Proxy',
+              tradesUnavailableReason: `Binance PAXGUSDT trades unavailable (${msg}).`,
+              trades: [],
+              klineBuyVolQuality: 'unavailable',
+              klineBuyVolProvider: 'Binance PAXGUSDT Proxy',
+              klineBuyVolumes: [],
+              spotOffsetApplied: 0,
+              bbo: spotQuote
+                ? {
+                    bid: spotQuote.bid,
+                    ask: spotQuote.ask,
+                    spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+                    provider: 'Swissquote Spot BBO',
+                  }
+                : null,
+            } satisfies OrderFlowApiResponse);
+            return;
+          }
+        }
+
+        // Default 'auto' or 'okx_xaut': try OKX XAUT-USDT first, then Binance PAXGUSDT if 'auto'
+        try {
+          const okxData = await fetchOkxXautOrderFlow({
+            timeframe,
+            spotQuote,
+            signal: controller.signal,
+          });
+          res.json({ ...okxData, dataSourceRequested: dataSource });
+          return;
+        } catch (okxErr) {
+          if (dataSource === 'auto') {
+            try {
+              const paxgData = await fetchBinanceOrderFlow({
+                binanceSymbol: 'PAXGUSDT',
+                marketSymbol: 'XAUUSD',
+                timeframe,
+                quality: 'proxy_exchange',
+                providerLabel: 'Binance PAXGUSDT (Tokenized Gold Proxy)',
+                spotQuote,
+                signal: controller.signal,
+              });
+              res.json({ ...paxgData, dataSourceRequested: dataSource });
+              return;
+            } catch {
+              // Fall through to honest unavailable response below
+            }
+          }
+          const msg = okxErr instanceof Error ? okxErr.message : 'Gold proxy feed unreachable';
+          res.json({
+            symbol,
+            timeframe,
+            fetchedAt: Date.now(),
+            dataSourceRequested: dataSource,
+            dom: buildUnavailableDom(
+              'XAUUSD',
+              spotQuote ? 'Swissquote Spot XAU/USD (BBO Only)' : 'XAUUSD Order Flow',
+              `Exchange gold proxy unavailable (${msg}). Spot XAUUSD is OTC without a centralized L2 book.`,
+              spotQuote
+            ),
+            tradesQuality: 'unavailable',
+            tradesProvider: 'XAUUSD Order Flow',
+            tradesUnavailableReason: `Exchange proxy trades unavailable (${msg}).`,
+            trades: [],
+            klineBuyVolQuality: 'unavailable',
+            klineBuyVolProvider: 'XAUUSD Order Flow',
+            klineBuyVolumes: [],
+            spotOffsetApplied: 0,
+            bbo: spotQuote
+              ? {
+                  bid: spotQuote.bid,
+                  ask: spotQuote.ask,
+                  spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+                  provider: 'Swissquote Spot BBO',
+                }
+              : null,
+          } satisfies OrderFlowApiResponse);
+          return;
+        }
+      }
+
+      // OTC FX (EURUSD, GBPUSD, USDJPY) and Yahoo Indices (US500, NAS100):
+      // Yahoo Finance & Swissquote BBO do not provide centralized L2 depth or aggressor trade ticks.
+      const providerDesc = spotQuote
+        ? `Swissquote Spot ${mapSymbolToSwissquote(symbol)} (BBO Only) + Yahoo OHLCV`
+        : `Yahoo Finance OHLCV (${mapSymbolToYahoo(symbol)})`;
+
+      res.json({
+        symbol,
+        timeframe,
+        fetchedAt: Date.now(),
+        dataSourceRequested: dataSource,
+        dom: buildUnavailableDom(
+          symbol,
+          providerDesc,
+          `${symbol} is fed by ${providerDesc}, which does not supply Level-2 order book depth. Only Top-of-Book Bid/Ask is available when Swissquote is active.`,
+          spotQuote
+        ),
+        tradesQuality: 'unavailable',
+        tradesProvider: providerDesc,
+        tradesUnavailableReason: `${providerDesc} provides OHLCV bars only (no trade-level bid/ask aggressor volume for Footprint or true trade CVD).`,
+        trades: [],
+        klineBuyVolQuality: 'unavailable',
+        klineBuyVolProvider: providerDesc,
+        klineBuyVolumes: [],
+        spotOffsetApplied: 0,
+        bbo: spotQuote
+          ? {
+              bid: spotQuote.bid,
+              ask: spotQuote.ask,
+              spread: roundPrice(spotQuote.ask - spotQuote.bid, decimals),
+              provider: 'Swissquote Spot BBO',
+            }
+          : null,
+      } satisfies OrderFlowApiResponse);
+    } finally {
+      clearTimeout(timeout);
+    }
   });
 
   app.get('/api/candles', async (req, res) => {

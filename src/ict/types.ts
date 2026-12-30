@@ -58,6 +58,8 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  /** Optional real exchange taker-buy volume (present only when supplied by exchange klines such as Binance). */
+  buyVolume?: number;
 }
 
 export interface SwingPoint {
