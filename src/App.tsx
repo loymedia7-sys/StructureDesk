@@ -707,7 +707,7 @@ function WorkspaceView() {
   const recentSweeps = ltfAnalysis.sweeps.length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3 sm:space-y-6">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -715,27 +715,28 @@ function WorkspaceView() {
         isAnalyzing={isAnalyzing}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
-        <div className={activeTab === 'desk' ? 'space-y-6' : 'hidden'}>
+      <main className="mx-auto max-w-[1440px] px-2.5 py-3 sm:px-6 sm:py-6">
+        <div className={activeTab === 'desk' ? 'space-y-3.5 sm:space-y-6' : 'hidden'}>
           {/* Independent Strategy Analysis Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5 sm:pb-3">
             <div
               role="tablist"
               aria-label="Strategy Analysis Engine"
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeStrategy === 'smc'}
                 onClick={() => setActiveStrategy('smc')}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-md px-2.5 py-1.5 sm:px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeStrategy === 'smc'
                     ? 'bg-slate-800 text-sky-400 ring-1 ring-sky-500/40'
                     : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                SMC / ICT Institutional
+                <span className="sm:hidden">SMC / ICT</span>
+                <span className="hidden sm:inline">SMC / ICT Institutional</span>
               </button>
               <button
                 type="button"
@@ -743,13 +744,14 @@ function WorkspaceView() {
                 data-testid="strategy-tab-msnr"
                 aria-selected={activeStrategy === 'msnr'}
                 onClick={() => setActiveStrategy('msnr')}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-md px-2.5 py-1.5 sm:px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeStrategy === 'msnr'
                     ? 'bg-emerald-600 text-white'
                     : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                MSNR — Malaysian Support &amp; Resistance
+                <span className="sm:hidden">MSNR Strategy</span>
+                <span className="hidden sm:inline">MSNR — Malaysian Support &amp; Resistance</span>
               </button>
             </div>
 
@@ -757,7 +759,7 @@ function WorkspaceView() {
               <div
                 role="group"
                 aria-label="MSNR workspace views"
-                className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-1"
+                className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-1 overflow-x-auto no-scrollbar max-w-full"
               >
                 {(
                   [
@@ -784,20 +786,20 @@ function WorkspaceView() {
           </div>
 
           {/* Workspace Toolbar */}
-          <div className="flex flex-col gap-3 border-b border-slate-800 pb-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col gap-2 sm:gap-3 border-b border-slate-800 pb-3 sm:pb-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
               {/* Symbol Selector */}
               <div
                 role="group"
                 aria-label="Select trading symbol"
-                className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto max-w-full"
+                className="flex w-full sm:w-auto items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto no-scrollbar max-w-full"
               >
                 {SYMBOLS.map((sym) => (
                   <button
                     key={sym}
                     type="button"
                     onClick={() => handleSelectSymbol(sym)}
-                    className={`rounded px-2.5 py-1 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`rounded px-2 sm:px-2.5 py-1 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
                       symbol === sym
                         ? 'bg-slate-800 text-sky-400'
                         : 'text-slate-400 hover:text-slate-200'
@@ -812,7 +814,7 @@ function WorkspaceView() {
               <div
                 role="group"
                 aria-label="Select entry timeframe"
-                className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto max-w-full"
+                className="flex w-full sm:w-auto items-center gap-0.5 rounded-md border border-slate-800 bg-[#0F172A] p-1 overflow-x-auto no-scrollbar max-w-full"
               >
                 {TIMEFRAMES.map((tf) => (
                   <button
@@ -846,7 +848,8 @@ function WorkspaceView() {
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Live Real-Time
+                  Live
+                  <span className="hidden sm:inline"> Real-Time</span>
                 </button>
                 <button
                   type="button"
@@ -869,7 +872,7 @@ function WorkspaceView() {
                   onChange={(e) =>
                     handleChangeScenario(e.target.value as ReplayScenarioId)
                   }
-                  className="h-8 rounded-md border border-slate-800 bg-[#0F172A] px-2.5 text-xs text-slate-300 focus:border-sky-400 focus:outline-none"
+                  className="h-8 max-w-full rounded-md border border-slate-800 bg-[#0F172A] px-2.5 text-xs text-slate-300 focus:border-sky-400 focus:outline-none"
                 >
                   <option value="london_bullish_sweep">
                     Scenario: London Bullish Sweep
@@ -885,9 +888,9 @@ function WorkspaceView() {
             </div>
 
             {/* Chart Mode & Strategy Overlay Toggles */}
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 min-w-0">
               {chartMode === 'smc' && activeStrategy === 'smc' && (
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar max-w-full py-0.5 text-xs text-slate-300">
                   {(
                     [
                       ['fvg', 'FVG'],
@@ -899,7 +902,7 @@ function WorkspaceView() {
                   ).map(([key, label]) => (
                     <label
                       key={key}
-                      className="inline-flex items-center gap-1.5 cursor-pointer select-none"
+                      className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0"
                     >
                       <input
                         type="checkbox"
@@ -919,7 +922,7 @@ function WorkspaceView() {
               )}
 
               {chartMode === 'smc' && activeStrategy === 'msnr' && msnrSubView === 'live' && (
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar max-w-full py-0.5 text-xs text-slate-300">
                   {(
                     [
                       ['aLevels', 'A-Levels'],
@@ -932,7 +935,7 @@ function WorkspaceView() {
                   ).map(([key, label]) => (
                     <label
                       key={key}
-                      className="inline-flex items-center gap-1.5 cursor-pointer select-none"
+                      className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0"
                     >
                       <input
                         type="checkbox"
@@ -946,11 +949,11 @@ function WorkspaceView() {
                 </div>
               )}
 
-              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1">
+              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0F172A] p-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setChartMode('smc')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded px-2 sm:px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     chartMode === 'smc'
                       ? 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
@@ -961,20 +964,21 @@ function WorkspaceView() {
                 <button
                   type="button"
                   onClick={() => setChartMode('tradingview')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded px-2 sm:px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     chartMode === 'tradingview'
                       ? 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  TradingView Widget
+                  TradingView
+                  <span className="hidden sm:inline"> Widget</span>
                 </button>
               </div>
             </div>
           </div>
 
           {feedWarning && (
-            <div className="rounded-md border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
+            <div className="rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
               {feedWarning}
             </div>
           )}
@@ -1078,12 +1082,12 @@ function WorkspaceView() {
           ) : (
             <>
               {/* Multi-Timeframe Confluence Strip (SMC/ICT) */}
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-                  <p className="text-xs text-slate-400">HTF Bias (4H / Daily)</p>
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-4">
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-3 py-2 sm:px-4 sm:py-3">
+                  <p className="text-[11px] sm:text-xs text-slate-400 truncate">HTF Bias (4H / Daily)</p>
                   <p
                     data-testid="htf-bias"
-                    className={`mt-1 font-display text-base font-semibold capitalize ${
+                    className={`mt-0.5 sm:mt-1 font-display text-sm sm:text-base font-semibold capitalize truncate ${
                       htfBias === 'bullish'
                         ? 'text-emerald-400'
                         : htfBias === 'bearish'
@@ -1095,10 +1099,10 @@ function WorkspaceView() {
                   </p>
                 </div>
 
-                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-                  <p className="text-xs text-slate-400">MTF Structure (1H)</p>
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-3 py-2 sm:px-4 sm:py-3">
+                  <p className="text-[11px] sm:text-xs text-slate-400 truncate">MTF Structure (1H)</p>
                   <p
-                    className={`mt-1 font-display text-base font-semibold capitalize ${
+                    className={`mt-0.5 sm:mt-1 font-display text-sm sm:text-base font-semibold capitalize truncate ${
                       mtfStructure === 'bullish'
                         ? 'text-emerald-400'
                         : mtfStructure === 'bearish'
@@ -1110,10 +1114,10 @@ function WorkspaceView() {
                   </p>
                 </div>
 
-                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-                  <p className="text-xs text-slate-400">Active Killzone (UTC)</p>
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-3 py-2 sm:px-4 sm:py-3">
+                  <p className="text-[11px] sm:text-xs text-slate-400 truncate">Active Killzone (UTC)</p>
                   <p
-                    className={`mt-1 font-display text-base font-semibold ${
+                    className={`mt-0.5 sm:mt-1 font-display text-sm sm:text-base font-semibold truncate ${
                       ltfAnalysis.killzone.inKillzone
                         ? 'text-sky-400'
                         : 'text-slate-300'
@@ -1123,9 +1127,9 @@ function WorkspaceView() {
                   </p>
                 </div>
 
-                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-4 py-3">
-                  <p className="text-xs text-slate-400">Dealing Range</p>
-                  <p className="mt-1 font-display text-base font-semibold capitalize text-slate-100">
+                <div className="rounded-md border border-slate-800 bg-[#0F172A]/70 px-3 py-2 sm:px-4 sm:py-3">
+                  <p className="text-[11px] sm:text-xs text-slate-400 truncate">Dealing Range</p>
+                  <p className="mt-0.5 sm:mt-1 font-display text-sm sm:text-base font-semibold capitalize text-slate-100 truncate">
                     {ltfAnalysis.dealingRange
                       ? `${ltfAnalysis.dealingRange.zone} · ${ltfAnalysis.dealingRange.retracementPct.toFixed(
                           0
@@ -1136,7 +1140,7 @@ function WorkspaceView() {
               </div>
 
               {/* Primary 2-Column Workspace: Chart + AI Setup Panel */}
-              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+              <div className="grid grid-cols-1 items-start gap-4 sm:gap-6 lg:grid-cols-12">
                 <div className="space-y-3 lg:col-span-8">
                   {chartMode === 'smc' ? (
                     <SMCCandleChart

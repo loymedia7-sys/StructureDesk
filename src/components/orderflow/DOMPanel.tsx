@@ -35,7 +35,7 @@ export const DOMPanel: React.FC<DOMPanelProps> = React.memo(
       <aside
         aria-label="Depth of Market Order Book"
         data-testid="orderflow-dom-panel"
-        className="absolute right-0 top-0 bottom-0 z-30 md:static flex h-full w-64 max-w-[82vw] flex-col border-l border-slate-800 bg-[#0D1424] font-mono text-[11px] text-slate-200 shadow-2xl md:shadow-none shrink-0 overflow-hidden"
+        className="absolute right-0 top-0 bottom-0 z-40 md:static md:z-auto flex h-full w-[84vw] max-w-[290px] md:w-64 flex-col border-l border-slate-800 bg-[#0D1424] font-mono text-[11px] text-slate-200 shadow-2xl md:shadow-none shrink-0 overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-1.5 shrink-0">

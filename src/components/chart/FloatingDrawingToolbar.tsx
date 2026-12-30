@@ -133,8 +133,9 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         if (!drag) return;
         const dx = e.clientX - drag.pointerX;
         const dy = e.clientY - drag.pointerY;
+        const maxX = typeof window !== 'undefined' && window.innerWidth < 640 ? 60 : 240;
         setOffset({
-          x: Math.max(-240, Math.min(240, drag.originX + dx)),
+          x: Math.max(-maxX, Math.min(maxX, drag.originX + dx)),
           y: Math.max(0, Math.min(260, drag.originY + dy)),
         });
       };
@@ -171,7 +172,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         style={{
           transform: `translate(calc(-50% + ${offset.x}px), ${offset.y}px)`,
         }}
-        className="absolute left-1/2 top-2.5 z-30 flex max-w-[calc(100%-1rem)] items-center gap-0.5 rounded-md border border-slate-700/90 bg-[#0F172A]/95 px-1.5 py-1 text-xs text-slate-200 shadow-2xl shadow-black/60 backdrop-blur-md select-none"
+        className="absolute left-1/2 top-2.5 z-30 flex flex-wrap sm:flex-nowrap justify-center max-w-[calc(100%-0.75rem)] items-center gap-0.5 rounded-md border border-slate-700/90 bg-[#0F172A]/95 px-1.5 py-1 text-xs text-slate-200 shadow-2xl shadow-black/60 backdrop-blur-md select-none"
       >
         {/* Drag Grip */}
         <div
@@ -224,7 +225,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         <div className="hidden md:block h-4 w-px bg-slate-800 mx-0.5" />
 
         {/* Line Color */}
-        <div className="relative">
+        <div className="sm:relative">
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'color' ? null : 'color'))}
@@ -239,7 +240,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           </button>
 
           {openMenu === 'color' && (
-            <div className="absolute left-0 top-full mt-1.5 z-50 w-44 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl">
+            <div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-50 w-44 max-w-[calc(100vw-2rem)] rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                 Line Color
               </div>
@@ -278,7 +279,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
 
         {/* Fill Color & Opacity (only for fillable drawings) */}
         {showFill && (
-          <div className="relative">
+          <div className="sm:relative">
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'fill' ? null : 'fill'))}
@@ -293,7 +294,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
             </button>
 
             {openMenu === 'fill' && (
-              <div className="absolute left-0 top-full mt-1.5 z-50 w-48 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-2">
+              <div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-50 w-48 max-w-[calc(100vw-2rem)] rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-2">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   Fill & Opacity
                 </div>
@@ -334,7 +335,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         )}
 
         {/* Line Thickness */}
-        <div className="relative">
+        <div className="sm:relative">
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'width' ? null : 'width'))}
@@ -346,7 +347,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           </button>
 
           {openMenu === 'width' && (
-            <div className="absolute left-0 top-full mt-1.5 z-50 w-32 rounded-md border border-slate-700 bg-[#0F172A] p-1 shadow-xl">
+            <div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-50 w-32 rounded-md border border-slate-700 bg-[#0F172A] p-1 shadow-xl">
               {LINE_WIDTHS.map((w) => (
                 <button
                   key={w}
@@ -373,7 +374,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
         </div>
 
         {/* Line Style (Solid / Dashed / Dotted) */}
-        <div className="relative">
+        <div className="sm:relative">
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'style' ? null : 'style'))}
@@ -401,7 +402,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           </button>
 
           {openMenu === 'style' && (
-            <div className="absolute left-0 top-full mt-1.5 z-50 w-36 rounded-md border border-slate-700 bg-[#0F172A] p-1 shadow-xl">
+            <div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-50 w-36 rounded-md border border-slate-700 bg-[#0F172A] p-1 shadow-xl">
               {LINE_STYLES.map((st) => (
                 <button
                   key={st.id}
@@ -434,10 +435,10 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           )}
         </div>
 
-        <div className="h-4 w-px bg-slate-800 mx-0.5" />
+        <div className="hidden sm:block h-4 w-px bg-slate-800 mx-0.5" />
 
         {/* Templates Quick Menu */}
-        <div className="relative">
+        <div className="sm:relative">
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'templates' ? null : 'templates'))}
@@ -453,7 +454,7 @@ export const FloatingDrawingToolbar: React.FC<FloatingDrawingToolbarProps> = Rea
           </button>
 
           {openMenu === 'templates' && (
-            <div className="absolute right-0 sm:left-0 top-full mt-1.5 z-50 w-56 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-2">
+            <div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 top-full mt-1.5 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 Apply Template
               </div>

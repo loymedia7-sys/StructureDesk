@@ -184,7 +184,7 @@ export const DrawingPropertiesPanel: React.FC<DrawingPropertiesPanelProps> = Rea
     <aside
       aria-label="Drawing settings and object tree"
       data-testid="drawing-properties-panel"
-      className="absolute right-0 top-0 bottom-0 z-30 md:static flex h-full w-72 max-w-[85vw] flex-col border-l border-slate-800 bg-[#0D1424] text-xs text-slate-200 shadow-2xl md:shadow-none shrink-0 overflow-hidden"
+      className="absolute right-0 top-0 bottom-0 z-40 md:static md:z-auto flex h-full w-[86vw] max-w-[300px] md:w-72 flex-col border-l border-slate-800 bg-[#0D1424] text-xs text-slate-200 shadow-2xl md:shadow-none shrink-0 overflow-hidden"
     >
       {/* Header Tabs */}
       <div className="flex items-center justify-between border-b border-slate-800 px-2 py-1.5 shrink-0">

@@ -451,6 +451,15 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       setOrderFlowSettings((prev) => {
         const next = updater(prev);
         saveOrderFlowSettings(next);
+        if (
+          typeof window !== 'undefined' &&
+          window.innerWidth < 768 &&
+          !prev.views.dom &&
+          next.views.dom
+        ) {
+          setPanelOpen(false);
+          setToolbarCollapsed(true);
+        }
         return next;
       });
     },
@@ -2228,12 +2237,20 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       }
     >
       {/* TOP BAR: Toolbar Toggle, Symbol, Fullscreen Timeframe Selector, Chart Type, Indicators, Undo/Redo, Save, Fullscreen */}
-      <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-slate-800/90 bg-[#0F172A]/95 px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-slate-300 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-1.5 sm:gap-x-2.5 gap-y-1.5 border-b border-slate-800/90 bg-[#0F172A]/95 px-2 sm:px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-slate-300 shrink-0">
         {/* Left: Drawing Toolbar Toggle + Symbol + Timeframe Selector + OHLC */}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-1 min-w-0">
           <button
             type="button"
-            onClick={() => setToolbarCollapsed((c) => !c)}
+            onClick={() =>
+              setToolbarCollapsed((c) => {
+                const nextCollapsed = !c;
+                if (!nextCollapsed && typeof window !== 'undefined' && window.innerWidth < 768) {
+                  setPanelOpen(false);
+                }
+                return nextCollapsed;
+              })
+            }
             aria-pressed={!toolbarCollapsed}
             aria-label={toolbarCollapsed ? 'Show drawing toolbar' : 'Hide drawing toolbar'}
             title={toolbarCollapsed ? 'Show drawing toolbar' : 'Hide drawing toolbar'}
@@ -2252,7 +2269,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               aria-label="Select symbol in fullscreen"
               value={symbol}
               onChange={(e) => onSelectSymbol(e.target.value as MarketSymbol)}
-              className="rounded border border-slate-700 bg-[#0B1120] px-2 py-0.5 text-xs font-semibold text-slate-100 focus:border-sky-400 focus:outline-none"
+              className="rounded border border-slate-700 bg-[#0B1120] px-1.5 sm:px-2 py-0.5 text-xs font-semibold text-slate-100 focus:border-sky-400 focus:outline-none"
             >
               {SYMBOLS.map((s) => (
                 <option key={s} value={s}>
@@ -2264,7 +2281,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             <span className="font-semibold text-slate-100 whitespace-nowrap">
               {symbol}
               {!isFullscreen && (
-                <span className="ml-1.5 text-sky-400">{timeframe}</span>
+                <span className="ml-1 sm:ml-1.5 text-sky-400">{timeframe}</span>
               )}
             </span>
           )}
@@ -2275,7 +2292,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               role="group"
               aria-label="Fullscreen timeframe selector"
               data-testid="fullscreen-timeframe-selector"
-              className="flex items-center gap-0.5 rounded border border-slate-800 bg-[#0B1120] p-0.5 overflow-x-auto max-w-full"
+              className="flex items-center gap-0.5 rounded border border-slate-800 bg-[#0B1120] p-0.5 overflow-x-auto no-scrollbar max-w-full"
             >
               {ALL_TIMEFRAMES.map((tf) => {
                 const active = timeframe === tf;
@@ -2303,7 +2320,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             aria-label="Select chart type"
             value={chartType}
             onChange={(e) => setChartType(e.target.value as ChartSeriesType)}
-            className="rounded border border-slate-700/80 bg-[#0B1120] px-1.5 py-0.5 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+            className="max-w-[104px] sm:max-w-none rounded border border-slate-700/80 bg-[#0B1120] px-1.5 py-0.5 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
           >
             {CHART_SERIES_TYPES.map((ct) => (
               <option key={ct.id} value={ct.id}>
@@ -2341,7 +2358,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         </div>
 
         {/* Right: Indicators, Undo/Redo, Save, Object Tree/Settings, Reset Zoom, Fullscreen */}
-        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 ml-auto">
           {/* Selected drawing quick actions */}
           {selectedDrawing && (
             <div className="flex items-center gap-1 rounded border border-sky-500/30 bg-sky-950/30 px-1.5 py-0.5">
@@ -2355,6 +2372,12 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                 onClick={() => {
                   setPanelTab('settings');
                   setPanelOpen(true);
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setToolbarCollapsed(true);
+                    updateOrderFlowSettings((p) =>
+                      p.views.dom ? { ...p, views: { ...p.views, dom: false } } : p
+                    );
+                  }
                 }}
                 className="rounded p-0.5 text-slate-300 hover:bg-slate-800 hover:text-sky-300"
               >
@@ -2397,7 +2420,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                 </span>
               </button>
               {indicatorsOpen && (
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-1.5">
+                <div className="fixed right-3 top-14 sm:absolute sm:right-0 sm:top-full sm:mt-1 z-50 w-52 max-w-[calc(100vw-1.5rem)] rounded-md border border-slate-700 bg-[#0F172A] p-2 shadow-xl space-y-1.5">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     {strategyMode === 'msnr' ? 'MSNR Overlays' : 'SMC Overlays'}
                   </div>
@@ -2446,7 +2469,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           />
 
           {/* Undo / Redo */}
-          <div className="flex items-center gap-0.5 border-l border-slate-800 pl-1.5">
+          <div className="flex items-center gap-0.5 sm:border-l sm:border-slate-800 sm:pl-1.5">
             <button
               type="button"
               onClick={handleUndo}
@@ -2481,7 +2504,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                 ? storageNotice || 'Saved locally'
                 : 'Save drawings now'
             }
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded border px-1.5 sm:px-2 py-1 text-[11px] font-medium transition-colors ${
               saveState === 'saved'
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                 : saveState === 'error'
@@ -2506,11 +2529,22 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
           {/* Toggle Right Drawing Panel (Object Tree / Settings) */}
           <button
             type="button"
-            onClick={() => setPanelOpen((prev) => !prev)}
+            onClick={() =>
+              setPanelOpen((prev) => {
+                const next = !prev;
+                if (next && typeof window !== 'undefined' && window.innerWidth < 768) {
+                  setToolbarCollapsed(true);
+                  updateOrderFlowSettings((p) =>
+                    p.views.dom ? { ...p, views: { ...p.views, dom: false } } : p
+                  );
+                }
+                return next;
+              })
+            }
             aria-pressed={panelOpen}
             aria-label={panelOpen ? 'Hide object tree and settings' : 'Show object tree and settings'}
             title="Object Tree & Drawing Settings"
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition-colors ${
+            className={`inline-flex items-center gap-1 rounded border px-1.5 sm:px-2 py-1 text-[11px] transition-colors ${
               panelOpen
                 ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
                 : 'border-slate-700/80 bg-slate-900/90 text-slate-300 hover:border-slate-600 hover:text-white'
@@ -2576,7 +2610,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
         className={
           isFullscreen
             ? 'relative flex flex-1 min-h-0 w-full overflow-hidden'
-            : 'relative flex h-[480px] sm:h-[520px] w-full overflow-hidden'
+            : 'relative flex h-[390px] sm:h-[480px] md:h-[520px] w-full overflow-hidden'
         }
       >
         {/* LEFT: Vertical Drawing Toolbar (collapsible on mobile/tablet/desktop) */}
@@ -2698,7 +2732,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
                 return (
                   <div
                     data-testid="orderflow-unavailable-banner"
-                    className={`pointer-events-none absolute left-2.5 ${topClass} z-20 max-w-md rounded-md border border-amber-500/40 bg-[#0F172A]/90 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xs space-y-1`}
+                    className={`pointer-events-none absolute left-2.5 right-2.5 sm:right-auto ${topClass} z-20 sm:max-w-md rounded-md border border-amber-500/40 bg-[#0F172A]/90 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-xs space-y-1`}
                   >
                     <div className="flex items-center gap-1.5">
                       <DataQualityBadge quality="unavailable" compact />
@@ -2714,7 +2748,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               return (
                 <div
                   data-testid="orderflow-quality-pill"
-                  className={`pointer-events-none absolute left-2.5 ${topClass} z-20 flex flex-wrap items-center gap-1.5 rounded border border-slate-800/80 bg-[#0B1120]/80 px-2 py-0.5 backdrop-blur-xs`}
+                  className={`pointer-events-none absolute left-2.5 ${topClass} z-20 flex flex-wrap items-center gap-1 sm:gap-1.5 max-w-[calc(100%-4.5rem)] rounded border border-slate-800/80 bg-[#0B1120]/80 px-1.5 sm:px-2 py-0.5 backdrop-blur-xs`}
                 >
                   <DataQualityBadge
                     quality={activeOrderFlowQuality}
@@ -2790,6 +2824,12 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               onOpenSettings={() => {
                 setPanelTab('settings');
                 setPanelOpen(true);
+                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                  setToolbarCollapsed(true);
+                  updateOrderFlowSettings((p) =>
+                    p.views.dom ? { ...p, views: { ...p.views, dom: false } } : p
+                  );
+                }
               }}
               onApplyTemplate={handleApplyTemplate}
               onSaveTemplate={handleSaveTemplate}
@@ -2818,7 +2858,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
             <div
               onClick={(ev) => ev.stopPropagation()}
               data-testid="msnr-level-inspector"
-              className="absolute right-20 top-10 z-30 w-72 rounded-md border border-slate-700 bg-[#0F172A]/95 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-sm"
+              className="absolute inset-x-2 top-10 sm:inset-x-auto sm:right-16 z-30 sm:w-72 rounded-md border border-slate-700 bg-[#0F172A]/95 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-sm"
             >
               <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
                 <div className="font-mono font-semibold text-slate-100">
@@ -2910,6 +2950,12 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
               setSelectedDrawingId(id);
               setPanelTab('settings');
               setPanelOpen(true);
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                setToolbarCollapsed(true);
+                updateOrderFlowSettings((p) =>
+                  p.views.dom ? { ...p, views: { ...p.views, dom: false } } : p
+                );
+              }
             }}
             onCreateDrawing={handleCreateDrawing}
             onUpdateDrawingLive={handleUpdateDrawingLive}
@@ -2987,7 +3033,7 @@ export const SMCCandleChart: React.FC<SMCCandleChartProps> = ({
       )}
 
       {/* BOTTOM BAR: UTC Time Scale Info, Price Info, Active Tool Hint */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-800/90 bg-[#0D1424] px-3 py-1 font-mono text-[10.5px] text-slate-400 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 sm:gap-x-3 gap-y-1 border-t border-slate-800/90 bg-[#0D1424] px-2 sm:px-3 py-1 font-mono text-[10px] sm:text-[10.5px] text-slate-400 shrink-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <span className="text-sky-300 font-medium whitespace-nowrap">
             {activeToolDef?.label ?? 'Crosshair'}

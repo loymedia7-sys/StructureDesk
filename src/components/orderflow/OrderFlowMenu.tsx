@@ -107,138 +107,144 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
         </button>
 
         {open && (
-          <div
-            role="dialog"
-            aria-label="Order Flow views and settings"
-            data-testid="orderflow-menu-popover"
-            className="absolute right-0 top-full mt-1.5 z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-md border border-slate-700/90 bg-[#0F172A] shadow-2xl shadow-black/75 overflow-hidden"
-          >
-            {/* Header Tabs */}
-            <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-1.5">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setTab('views')}
-                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                    tab === 'views'
-                      ? 'bg-sky-500/20 text-sky-300'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Views & Layers
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('settings')}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                    tab === 'settings'
-                      ? 'bg-sky-500/20 text-sky-300'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3 w-3" />
-                  Settings
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="Close Order Flow menu"
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Active Data Provenance Strip */}
-            <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-2.5 py-1.5">
-              <span className="truncate text-[10px] text-slate-400">
-                {symbol} · {activeProvider}
-              </span>
-              <DataQualityBadge quality={activeQuality} provider={activeProvider} compact />
-            </div>
-
-            {tab === 'views' ? (
-              <div className="p-2.5 space-y-2 max-h-[68vh] overflow-y-auto">
-                <div className="space-y-1">
-                  {VIEW_ITEMS.map(({ key, label, sub }) => {
-                    const active = settings.views[key];
-                    return (
-                      <label
-                        key={key}
-                        className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 cursor-pointer transition-colors ${
-                          active
-                            ? 'border-sky-500/40 bg-sky-500/10'
-                            : 'border-slate-800 bg-[#0B1120]/60 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11.5px] font-medium text-slate-100">{label}</div>
-                          <div className="text-[10px] text-slate-400 truncate">{sub}</div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={active}
-                          onChange={() => toggleView(key)}
-                          className="h-3.5 w-3.5 rounded border-slate-700 bg-[#0B1120] text-sky-400"
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-
-                {/* Quick Presets */}
-                <div className="border-t border-slate-800 pt-2 flex flex-wrap items-center gap-1.5">
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 z-40 bg-black/50 sm:hidden"
+            />
+            <div
+              role="dialog"
+              aria-label="Order Flow views and settings"
+              data-testid="orderflow-menu-popover"
+              className="fixed inset-x-3 top-14 z-50 flex max-h-[80dvh] flex-col sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 sm:w-80 sm:max-h-none rounded-md border border-slate-700/90 bg-[#0F172A] shadow-2xl shadow-black/75 overflow-hidden"
+            >
+              {/* Header Tabs */}
+              <div className="flex items-center justify-between border-b border-slate-800 px-2.5 py-1.5 shrink-0">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateSettings((prev) => ({
-                        ...prev,
-                        views: {
-                          candlestick: true,
-                          footprint: true,
-                          candleBubbles: true,
-                          limitOrders: true,
-                          volumeProfile: true,
-                          cvd: true,
-                          dom: true,
-                          liquidityHeatmap: true,
-                          signals: true,
-                          confluence: true,
-                        },
-                      }))
-                    }
-                    className="flex-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25"
+                    onClick={() => setTab('views')}
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                      tab === 'views'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    Enable Pro Suite
+                    Views & Layers
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateSettings((prev) => ({
-                        ...prev,
-                        views: {
-                          candlestick: true,
-                          footprint: false,
-                          candleBubbles: false,
-                          limitOrders: false,
-                          volumeProfile: false,
-                          cvd: false,
-                          dom: false,
-                          liquidityHeatmap: false,
-                          signals: false,
-                          confluence: false,
-                        },
-                      }))
-                    }
-                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] text-slate-300 hover:bg-slate-800"
+                    onClick={() => setTab('settings')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                      tab === 'settings'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    Candles Only
+                    <SlidersHorizontal className="h-3 w-3" />
+                    Settings
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close Order Flow menu"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
-            ) : (
-              <div className="p-2.5 space-y-3 max-h-[68vh] overflow-y-auto text-[11px]">
+
+              {/* Active Data Provenance Strip */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0B1120] px-2.5 py-1.5 shrink-0">
+                <span className="truncate text-[10px] text-slate-400">
+                  {symbol} · {activeProvider}
+                </span>
+                <DataQualityBadge quality={activeQuality} provider={activeProvider} compact />
+              </div>
+
+              {tab === 'views' ? (
+                <div className="flex-1 min-h-0 p-2.5 space-y-2 sm:max-h-[68vh] overflow-y-auto">
+                  <div className="space-y-1">
+                    {VIEW_ITEMS.map(({ key, label, sub }) => {
+                      const active = settings.views[key];
+                      return (
+                        <label
+                          key={key}
+                          className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 cursor-pointer transition-colors ${
+                            active
+                              ? 'border-sky-500/40 bg-sky-500/10'
+                              : 'border-slate-800 bg-[#0B1120]/60 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[11.5px] font-medium text-slate-100">{label}</div>
+                            <div className="text-[10px] text-slate-400 truncate">{sub}</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => toggleView(key)}
+                            className="h-3.5 w-3.5 rounded border-slate-700 bg-[#0B1120] text-sky-400 shrink-0"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div className="border-t border-slate-800 pt-2 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          views: {
+                            candlestick: true,
+                            footprint: true,
+                            candleBubbles: true,
+                            limitOrders: true,
+                            volumeProfile: true,
+                            cvd: true,
+                            dom: true,
+                            liquidityHeatmap: true,
+                            signals: true,
+                            confluence: true,
+                          },
+                        }))
+                      }
+                      className="flex-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] font-medium text-sky-300 hover:bg-sky-500/25"
+                    >
+                      Enable Pro Suite
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          views: {
+                            candlestick: true,
+                            footprint: false,
+                            candleBubbles: false,
+                            limitOrders: false,
+                            volumeProfile: false,
+                            cvd: false,
+                            dom: false,
+                            liquidityHeatmap: false,
+                            signals: false,
+                            confluence: false,
+                          },
+                        }))
+                      }
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] text-slate-300 hover:bg-slate-800"
+                    >
+                      Candles Only
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 p-2.5 space-y-3 sm:max-h-[68vh] overflow-y-auto text-[11px]">
                 {/* Data Source & Integrity */}
                 <div className="space-y-1.5">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-400">
@@ -506,6 +512,7 @@ export const OrderFlowMenu: React.FC<OrderFlowMenuProps> = React.memo(
               </div>
             )}
           </div>
+          </>
         )}
       </div>
     );
