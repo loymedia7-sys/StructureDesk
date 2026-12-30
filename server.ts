@@ -843,25 +843,45 @@ async function fetchBinanceOrderFlow(params: {
   const decimals = getSymbolDecimals(marketSymbol);
   const interval = mapTimeframeToBinance(timeframe);
 
-  const [depthRes, tradesRes, klinesRes] = await Promise.all([
-    fetch(`https://api.binance.com/api/v3/depth?symbol=${binanceSymbol}&limit=50`, { signal }),
-    fetch(`https://api.binance.com/api/v3/aggTrades?symbol=${binanceSymbol}&limit=1000`, {
-      signal,
-    }),
-    fetch(
-      `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=161`,
-      { signal }
-    ),
-  ]);
+  // Try api.binance.com first; if geo-restricted (HTTP 451 in US regions like Vercel iad1), try api.binance.us
+  const hosts =
+    binanceSymbol === 'BTCUSDT'
+      ? [
+          { base: 'https://api.binance.com', label: providerLabel },
+          { base: 'https://api.binance.us', label: 'Binance.US Spot (BTCUSDT)' },
+        ]
+      : [{ base: 'https://api.binance.com', label: providerLabel }];
 
-  if (!depthRes.ok && !tradesRes.ok && !klinesRes.ok) {
-    throw new Error(`Binance ${binanceSymbol} HTTP ${depthRes.status}`);
+  let depthRes: Response | null = null;
+  let tradesRes: Response | null = null;
+  let klinesRes: Response | null = null;
+  let resolvedProviderLabel = providerLabel;
+
+  for (const host of hosts) {
+    const [dRes, tRes, kRes] = await Promise.all([
+      fetch(`${host.base}/api/v3/depth?symbol=${binanceSymbol}&limit=50`, { signal }),
+      fetch(`${host.base}/api/v3/aggTrades?symbol=${binanceSymbol}&limit=1000`, { signal }),
+      fetch(`${host.base}/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=161`, {
+        signal,
+      }),
+    ]);
+    depthRes = dRes;
+    tradesRes = tRes;
+    klinesRes = kRes;
+    resolvedProviderLabel = host.label;
+    if (dRes.ok || tRes.ok || kRes.ok) {
+      break;
+    }
   }
 
-  const depthJson = depthRes.ok
+  if (!depthRes?.ok && !tradesRes?.ok && !klinesRes?.ok) {
+    throw new Error(`Binance ${binanceSymbol} HTTP ${depthRes?.status ?? 'error'}`);
+  }
+
+  const depthJson = depthRes?.ok
     ? ((await depthRes.json()) as { bids?: string[][]; asks?: string[][] })
     : null;
-  const tradesJson = tradesRes.ok
+  const tradesJson = tradesRes?.ok
     ? ((await tradesRes.json()) as Array<{
         a: number;
         p: string;
@@ -870,7 +890,7 @@ async function fetchBinanceOrderFlow(params: {
         m: boolean;
       }>)
     : [];
-  const klinesJson = klinesRes.ok ? ((await klinesRes.json()) as unknown[][]) : [];
+  const klinesJson = klinesRes?.ok ? ((await klinesRes.json()) as unknown[][]) : [];
 
   const rawBids: Array<[number, number]> = (depthJson?.bids ?? []).map((r) => [
     Number(r[0]),
@@ -893,19 +913,19 @@ async function fetchBinanceOrderFlow(params: {
       ? buildOrderBookSnapshot({
           symbol: marketSymbol,
           quality,
-          provider: providerLabel,
+          provider: resolvedProviderLabel,
           note:
             quality === 'proxy_exchange'
               ? `Centralized tokenized-gold L2 book (${binanceSymbol})${
                   spotOffset !== 0 ? ` aligned by ${spotOffset > 0 ? '+' : ''}${spotOffset.toFixed(decimals)} to Swissquote Spot XAU/USD` : ''
                 }. Spot XAUUSD is OTC with no global central order book.`
-              : `Live centralized exchange Level-2 order book (${binanceSymbol}).`,
+              : `Live centralized exchange Level-2 order book (${resolvedProviderLabel}).`,
           rawBids,
           rawAsks,
           priceOffset: spotOffset,
           decimals,
         })
-      : buildUnavailableDom(marketSymbol, providerLabel, `L2 order book temporarily unavailable from ${providerLabel}.`, spotQuote);
+      : buildUnavailableDom(marketSymbol, resolvedProviderLabel, `L2 order book temporarily unavailable from ${resolvedProviderLabel}.`, spotQuote);
 
   const trades: TradeTick[] = Array.isArray(tradesJson)
     ? tradesJson
@@ -943,13 +963,13 @@ async function fetchBinanceOrderFlow(params: {
     dataSourceRequested: marketSymbol === 'XAUUSD' ? 'binance_paxg' : 'auto',
     dom,
     tradesQuality: trades.length > 0 ? quality : 'unavailable',
-    tradesProvider: providerLabel,
+    tradesProvider: resolvedProviderLabel,
     ...(trades.length === 0
-      ? { tradesUnavailableReason: `No trade ticks returned by ${providerLabel}.` }
+      ? { tradesUnavailableReason: `No trade ticks returned by ${resolvedProviderLabel}.` }
       : {}),
     trades,
     klineBuyVolQuality: klineBuyVolumes.length > 0 ? quality : 'unavailable',
-    klineBuyVolProvider: providerLabel,
+    klineBuyVolProvider: resolvedProviderLabel,
     klineBuyVolumes,
     spotOffsetApplied: spotOffset,
     bbo: spotQuote
@@ -963,22 +983,25 @@ async function fetchBinanceOrderFlow(params: {
   };
 }
 
-async function fetchOkxXautOrderFlow(params: {
+async function fetchOkxOrderFlow(params: {
+  instId: 'XAUT-USDT' | 'BTC-USDT';
+  marketSymbol: MarketSymbol;
   timeframe: Timeframe;
+  quality: OrderFlowDataQuality;
+  providerLabel: string;
   spotQuote: SpotQuote | null;
   signal: AbortSignal;
 }): Promise<OrderFlowApiResponse> {
-  const { timeframe, spotQuote, signal } = params;
-  const decimals = getSymbolDecimals('XAUUSD');
-  const providerLabel = 'OKX XAUT-USDT (Tokenized Gold Exchange Proxy)';
+  const { instId, marketSymbol, timeframe, quality, providerLabel, spotQuote, signal } = params;
+  const decimals = getSymbolDecimals(marketSymbol);
 
   const [booksRes, tradesRes] = await Promise.all([
-    fetch('https://www.okx.com/api/v5/market/books?instId=XAUT-USDT&sz=40', { signal }),
-    fetch('https://www.okx.com/api/v5/market/trades?instId=XAUT-USDT&limit=500', { signal }),
+    fetch(`https://www.okx.com/api/v5/market/books?instId=${instId}&sz=40`, { signal }),
+    fetch(`https://www.okx.com/api/v5/market/trades?instId=${instId}&limit=500`, { signal }),
   ]);
 
   if (!booksRes.ok && !tradesRes.ok) {
-    throw new Error(`OKX XAUT-USDT order flow HTTP ${booksRes.status}`);
+    throw new Error(`OKX ${instId} order flow HTTP ${booksRes.status}`);
   }
 
   const booksJson = booksRes.ok
@@ -1017,23 +1040,26 @@ async function fetchOkxXautOrderFlow(params: {
   const dom =
     rawBids.length > 0 && rawAsks.length > 0
       ? buildOrderBookSnapshot({
-          symbol: 'XAUUSD',
-          quality: 'proxy_exchange',
+          symbol: marketSymbol,
+          quality,
           provider: providerLabel,
-          note: `Centralized tokenized-gold L2 book (OKX XAUT-USDT)${
-            spotOffset !== 0
-              ? ` aligned by ${spotOffset > 0 ? '+' : ''}${spotOffset.toFixed(decimals)} to Swissquote Spot XAU/USD`
-              : ''
-          }. Spot XAUUSD is OTC and has no single global order book.`,
+          note:
+            quality === 'proxy_exchange'
+              ? `Centralized tokenized-gold L2 book (OKX ${instId})${
+                  spotOffset !== 0
+                    ? ` aligned by ${spotOffset > 0 ? '+' : ''}${spotOffset.toFixed(decimals)} to Swissquote Spot XAU/USD`
+                    : ''
+                }. Spot XAUUSD is OTC and has no single global order book.`
+              : `Live centralized exchange Level-2 order book (${providerLabel}).`,
           rawBids,
           rawAsks,
           priceOffset: spotOffset,
           decimals,
         })
       : buildUnavailableDom(
-          'XAUUSD',
+          marketSymbol,
           providerLabel,
-          'OKX XAUT-USDT L2 order book is currently unavailable.',
+          `OKX ${instId} L2 order book is currently unavailable.`,
           spotQuote
         );
 
@@ -1051,18 +1077,18 @@ async function fetchOkxXautOrderFlow(params: {
     .sort((a, b) => a.timeMs - b.timeMs);
 
   return {
-    symbol: 'XAUUSD',
+    symbol: marketSymbol,
     timeframe,
     fetchedAt: Date.now(),
-    dataSourceRequested: 'okx_xaut',
+    dataSourceRequested: marketSymbol === 'XAUUSD' ? 'okx_xaut' : 'auto',
     dom,
-    tradesQuality: trades.length > 0 ? 'proxy_exchange' : 'unavailable',
+    tradesQuality: trades.length > 0 ? quality : 'unavailable',
     tradesProvider: providerLabel,
     ...(trades.length === 0
-      ? { tradesUnavailableReason: 'No live aggressor trades returned from OKX XAUT-USDT.' }
+      ? { tradesUnavailableReason: `No live aggressor trades returned from OKX ${instId}.` }
       : {}),
     trades,
-    // OKX REST candles do not split taker buy/sell volume; only recent live trades carry real aggressor side
+    // OKX REST candles do not split taker buy/sell volume; live trades carry real aggressor side
     klineBuyVolQuality: 'unavailable',
     klineBuyVolProvider: providerLabel,
     klineBuyVolumes: [],
@@ -1076,6 +1102,22 @@ async function fetchOkxXautOrderFlow(params: {
         }
       : null,
   };
+}
+
+async function fetchOkxXautOrderFlow(params: {
+  timeframe: Timeframe;
+  spotQuote: SpotQuote | null;
+  signal: AbortSignal;
+}): Promise<OrderFlowApiResponse> {
+  return fetchOkxOrderFlow({
+    instId: 'XAUT-USDT',
+    marketSymbol: 'XAUUSD',
+    timeframe: params.timeframe,
+    quality: 'proxy_exchange',
+    providerLabel: 'OKX XAUT-USDT (Tokenized Gold Exchange Proxy)',
+    spotQuote: params.spotQuote,
+    signal: params.signal,
+  });
 }
 
 export function createApiApp() {
@@ -1119,25 +1161,43 @@ export function createApiApp() {
           });
           res.json(data);
           return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Binance order flow unreachable';
-          res.json({
-            symbol,
-            timeframe,
-            fetchedAt: Date.now(),
-            dataSourceRequested: dataSource,
-            dom: buildUnavailableDom(symbol, 'Binance Spot (BTCUSDT)', `Live order book unavailable (${msg}).`),
-            tradesQuality: 'unavailable',
-            tradesProvider: 'Binance Spot (BTCUSDT)',
-            tradesUnavailableReason: `Live trade stream unavailable (${msg}).`,
-            trades: [],
-            klineBuyVolQuality: 'unavailable',
-            klineBuyVolProvider: 'Binance Spot (BTCUSDT)',
-            klineBuyVolumes: [],
-            spotOffsetApplied: 0,
-            bbo: null,
-          } satisfies OrderFlowApiResponse);
-          return;
+        } catch {
+          try {
+            const okxData = await fetchOkxOrderFlow({
+              instId: 'BTC-USDT',
+              marketSymbol: 'BTCUSDT',
+              timeframe,
+              quality: 'real_exchange',
+              providerLabel: 'OKX Spot (BTC-USDT)',
+              spotQuote: null,
+              signal: controller.signal,
+            });
+            res.json(okxData);
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Exchange order flow unreachable';
+            res.json({
+              symbol,
+              timeframe,
+              fetchedAt: Date.now(),
+              dataSourceRequested: dataSource,
+              dom: buildUnavailableDom(
+                symbol,
+                'Binance / OKX Spot (BTCUSDT)',
+                `Live order book unavailable (${msg}).`
+              ),
+              tradesQuality: 'unavailable',
+              tradesProvider: 'Binance / OKX Spot (BTCUSDT)',
+              tradesUnavailableReason: `Live trade stream unavailable (${msg}).`,
+              trades: [],
+              klineBuyVolQuality: 'unavailable',
+              klineBuyVolProvider: 'Binance / OKX Spot (BTCUSDT)',
+              klineBuyVolumes: [],
+              spotOffsetApplied: 0,
+              bbo: null,
+            } satisfies OrderFlowApiResponse);
+            return;
+          }
         }
       }
 
